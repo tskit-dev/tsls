@@ -45,7 +45,7 @@
  * next: their sum in the forward algorithm (left_total), and the best of
  * them in Viterbi (left_cost, see tsls_hmm_site_ceiling). The backward
  * algorithm goes the other way, so there it is the nodes that enter the
- * tree that are given a value (entering_value).
+ * tree that are given a value (see tsls_hmm_process_site_backward).
  */
 
 #if defined(__linux__)
@@ -68,9 +68,10 @@
 #include <intrin.h>
 #endif
 
-/* For the innermost helpers, which GCC doesn't always inline. Inlining
- * tsls_hmm_coalesce_likelihoods also specialises it for its constant
- * check_recombination_required argument. */
+/* For the innermost helpers, which GCC doesn't always inline, and for the
+ * functions that every algorithm calls with constant arguments of its own
+ * (the tree updates, tsls_hmm_coalesce_likelihoods), which inlining
+ * specialises. */
 #if defined(__GNUC__)
 #define ALWAYS_INLINE inline __attribute__((always_inline))
 #define NOINLINE      __attribute__((noinline))
@@ -213,10 +214,6 @@ tsls_draw_uniform(uint64_t seed, tsk_id_t site, uint64_t stream, tsk_id_t item)
     /* The last midpoint rounds to 1 in binary64. */
     return TSK_MIN(((double) (x >> 11) + 0.5) * 0x1p-53, 0x1.fffffffffffffp-1);
 }
-
-#define MODE_VITERBI  0
-#define MODE_FORWARD  1
-#define MODE_BACKWARD 2
 
 /* The tree is kept as parent links and numbers of children: the walks only
  * go up the tree, and a node is in the tree if it has a parent or a child. */
@@ -1934,9 +1931,11 @@ tsls_hmm_coalesce_listed_likelihoods(tsls_hmm_t *self)
 }
 
 /* Remove likelihoods that are equal to the likelihood inherited from the
- * parent (in the forward and backward algorithms). */
+ * parent (in the forward and backward algorithms). If match_sites, the
+ * site of the value has to be the same too, as when sampling a path, in
+ * which it is part of the value. */
 static ALWAYS_INLINE void
-tsls_hmm_coalesce_likelihoods(tsls_hmm_t *self)
+tsls_hmm_coalesce_likelihoods(tsls_hmm_t *self, const bool match_sites)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     tsls_node_t *restrict tree = self->tree;
@@ -1953,8 +1952,7 @@ tsls_hmm_coalesce_likelihoods(tsls_hmm_t *self)
             /* A removed node had the inherited value, so walks through it
              * to its own ancestor give the same answer. */
             a = tsls_hmm_find_listed(self, p);
-            if (L[u].value == L[a].value
-                && (self->sample_predecessor == NULL || L[u].site == L[a].site)) {
+            if (L[u].value == L[a].value && (!match_sites || L[u].site == L[a].site)) {
                 L[u].value = NULL_LIKELIHOOD;
                 tsls_hmm_mark_unlisted(self, u, a);
             }
@@ -1988,16 +1986,31 @@ check_site_allele(const tsls_index_t *index, tsk_id_t site, tsls_allele_t state)
     return 0;
 }
 
-static inline int
-check_haplotype_state(const tsls_hmm_t *self, tsk_id_t site, tsls_allele_t state)
+/* Check the alleles of the haplotype at the sites [start, end). */
+static int WARN_UNUSED
+check_haplotype(const tsls_index_t *index, const tsls_allele_t *haplotype,
+    tsk_id_t start, tsk_id_t end)
 {
-    return check_site_allele(self->index, site, state);
+    int ret = 0;
+    tsk_id_t site;
+
+    for (site = start; site < end; site++) {
+        ret = check_site_allele(index, site, haplotype[site]);
+        if (ret != 0) {
+            goto out;
+        }
+    }
+out:
+    return ret;
 }
 
 /* Compute the number of nodes in the tree that inherit the likelihood of
- * each likelihood node. */
-static void
-tsls_hmm_compute_num_inheriting(tsls_hmm_t *self)
+ * each likelihood node. If stamp is not NULL, the number is computed for
+ * the nodes without a likelihood that have one below them too, which are
+ * stamped with the site (see tsls_hmm_draw_forward_node). */
+static ALWAYS_INLINE void
+tsls_hmm_compute_num_inheriting(
+    tsls_hmm_t *self, tsk_id_t *restrict stamp, const tsk_id_t site)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     tsls_node_t *restrict tree = self->tree;
@@ -2019,9 +2032,9 @@ tsls_hmm_compute_num_inheriting(tsls_hmm_t *self)
                 /* A posterior draw also needs the count below each child.
                  * Untouched subtrees inherit throughout. Stamp only ancestors
                  * whose counts differ from num_below at this site. */
-                if (self->sample_predecessor != NULL) {
-                    if (self->touched[w] != self->last_site + 1) {
-                        self->touched[w] = self->last_site + 1;
+                if (stamp != NULL) {
+                    if (stamp[w] != site) {
+                        stamp[w] = site;
                         num_inheriting[w] = num_below[w];
                     }
                     num_inheriting[w] -= num_below[u];
@@ -2412,8 +2425,7 @@ tsls_hmm_process_site_sample(tsls_hmm_t *self, tsk_id_t site, tsls_allele_t stat
     double switch_threshold = INFINITY;
 
     tsls_hmm_insert_mutation_likelihoods(self, site);
-    tsls_hmm_compute_num_inheriting(self);
-    self->site_num_updated = (size_t) self->num_likelihood_nodes;
+    tsls_hmm_compute_num_inheriting(self, self->touched, site);
     /* Between sites the normalised weights initially sum to one. Sum the
      * continuous part directly if any nodes left, to avoid cancellation. */
     double staying = site == self->start_site || isfinite(self->left_cost)
@@ -2460,17 +2472,20 @@ tsls_hmm_process_site_sample(tsls_hmm_t *self, tsk_id_t site, tsls_allele_t stat
     if (site == self->end_site - 1) {
         self->sample_end = tsls_hmm_draw_forward_node(self, site, TSLS_STREAM_END, 0);
     }
-    tsls_hmm_coalesce_likelihoods(self);
+    tsls_hmm_coalesce_likelihoods(self, true);
     return 0;
 }
 
 /* Recombination redistributes the total probability over the states at the
  * previous site, including nodes that have since left the tree, so we
  * compute the total at the end of each site and use it at the next. At the
- * first site, previous_total is negative and we use the current total. */
+ * first site, previous_total is negative and we use the current total.
+ * left_total is the sum of the likelihoods of the nodes that have left the
+ * tree since the last site, and is set to zero for the next. */
 static int WARN_UNUSED
 tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
-    const tsls_allele_t state, double *previous_total, tsls_compressed_matrix_t *output)
+    const tsls_allele_t state, double *previous_total, double *left_total,
+    tsls_compressed_matrix_t *output)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     int ret = 0;
@@ -2488,8 +2503,7 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     int j;
 
     tsls_hmm_insert_mutation_likelihoods(self, site);
-    tsls_hmm_compute_num_inheriting(self);
-    self->site_num_updated = (size_t) self->num_likelihood_nodes;
+    tsls_hmm_compute_num_inheriting(self, NULL, site);
     total = *previous_total;
     if (total < 0) {
         total = tsls_hmm_total_likelihood(self);
@@ -2499,9 +2513,9 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
      * left the tree since */
     recombining = rho / n * total;
     if (tsls_model_is_conserving(self->model)) {
-        recombining += (1 - rho) * self->left_total / n;
+        recombining += (1 - rho) * *left_total / n;
     }
-    self->left_total = 0;
+    *left_total = 0;
     tsls_hmm_set_allelic_state(self, site);
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = L_nodes[j];
@@ -2527,7 +2541,7 @@ tsls_hmm_process_site_forward(tsls_hmm_t *self, const tsk_id_t site,
     if (ret != 0) {
         goto out;
     }
-    tsls_hmm_coalesce_likelihoods(self);
+    tsls_hmm_coalesce_likelihoods(self, false);
 out:
     return ret;
 }
@@ -2579,8 +2593,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
     if (ret != 0) {
         goto out;
     }
-    tsls_hmm_compute_num_inheriting(self);
-    self->site_num_updated = (size_t) self->num_likelihood_nodes;
+    tsls_hmm_compute_num_inheriting(self, NULL, site);
     tsls_hmm_set_allelic_state(self, site);
     for (j = 0; j < self->num_likelihood_nodes; j++) {
         u = L_nodes[j];
@@ -2601,7 +2614,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
          * (1 - rho) x + rho total / n, which is total / n when x is. */
         transition->entering_value = transition->total / transition->n;
     }
-    tsls_hmm_coalesce_likelihoods(self);
+    tsls_hmm_coalesce_likelihoods(self, false);
 out:
     return ret;
 }
@@ -3199,68 +3212,54 @@ out:
     return ret;
 }
 
+/* Each algorithm goes through the sites in its own loop, which moves the
+ * tree to each site with tsls_hmm_update_tree and then runs its function
+ * for the site. What an algorithm needs of the tree updates is in the
+ * arguments that it passes them: the value of a node that enters the tree,
+ * and whether to record the changes, keep the numbers of nodes below each
+ * node, or keep the child lists. */
+
+/* The forward pass of Viterbi over the sites [start, end). */
 static int WARN_UNUSED
-tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
-    const tsls_allele_t *haplotype, const double *forward_normalisation_factor,
-    tsls_compressed_matrix_t *output)
+tsls_hmm_run_viterbi(tsls_hmm_t *self, tsk_id_t start, tsk_id_t end,
+    const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output)
 {
     int ret = 0;
     tsk_tree_position_t tp;
-    backward_transition_t transition;
     const double *restrict position = self->sites_position;
-    const int direction = mode == MODE_BACKWARD ? TSK_DIR_REVERSE : TSK_DIR_FORWARD;
     const double prune = self->params.prune_threshold;
     /* Values are exact at every site only if they are output */
     const bool skip_dead = output == NULL;
-    tsk_id_t site, first_site;
-    double previous_total = -1;
+    /* In the conserving model, we keep the best of the nodes that leave
+     * the tree before a site */
+    const bool track_left = tsls_model_is_conserving(self->model);
+    /* The changes are recorded for the traceback */
+    tsls_recorder_t *recorder = &self->recorder;
     /* The values of the roots of the first tree, and of a node that enters
      * the tree: one that can only be reached by a recombination */
     tsls_likelihood_t root, entering;
-    /* Only Viterbi records the values that change, for its traceback */
-    tsls_recorder_t *recorder = mode == MODE_VITERBI ? &self->recorder : NULL;
-    /* The others keep the number of nodes below each node, for their sums */
-    int64_t *num_below = mode == MODE_VITERBI ? NULL : self->num_below;
-    /* The sampler draws a node among those that inherit a value by going
-     * down the tree from the node that has it */
-    tsls_children_t *children
-        = self->sample_predecessor != NULL ? &self->children : NULL;
-    /* In the conserving model, Viterbi keeps the best of the nodes that
-     * leave the tree before a site */
-    const bool track_left
-        = mode == MODE_VITERBI && tsls_model_is_conserving(self->model);
-    int num_left;
+    tsk_id_t site;
+    int num_left, handled;
     bool valid, new_tree;
-    int handled;
 
     tsk_tree_position_init(&tp, self->tree_sequence, 0);
-    self->mode = mode;
-    entering.value
-        = mode == MODE_VITERBI || self->sample_predecessor != NULL ? INFINITY : 0;
-    entering.ancestor = NULL_NODE;
-    self->left_total = 0;
     self->left_cost = INFINITY;
     self->left_node = NULL_NODE;
     self->stats_num_sites = 0;
     self->stats_total_values = 0;
     self->stats_max_values = 0;
     self->stats_total_updated = 0;
-    for (site = start; site < end; site++) {
-        ret = check_haplotype_state(self, site, haplotype[site]);
-        if (ret != 0) {
-            goto out;
-        }
+    ret = check_haplotype(self->index, haplotype, start, end);
+    if (ret != 0) {
+        goto out;
     }
-    first_site = direction > 0 ? start : end - 1;
     /* Viterbi costs start at 0 as of the site before the first, and a node
      * is pruned if its value relative to the best is below prune (see
      * tsls_hmm_process_site_viterbi_dense) */
-    self->last_site = first_site - 1;
+    self->last_site = start - 1;
     self->start_site = start;
     self->end_site = end;
-    if (mode == MODE_VITERBI) {
-        tsls_hmm_compute_costs(self, start, end);
-    }
+    tsls_hmm_compute_costs(self, start, end);
     self->best_cost = 0;
     self->dead_cost = INFINITY;
     self->ceiling_stack_size = 0;
@@ -3269,59 +3268,32 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     self->prune_cost = prune > 0 ? -log(prune) : INFINITY;
     self->floor_cost = -log(DBL_MIN);
     tsls_recorder_next_stamp(&self->recorder);
-    /* The forward algorithm starts from the uniform distribution over the
-     * nodes and the backward from 1. */
-    root.value = mode == MODE_VITERBI ? 0 : 1;
-    if (mode == MODE_FORWARD) {
-        double n = tsls_model_num_nodes(self->index, self->model, first_site);
-        root.value = self->sample_predecessor == NULL ? 1 / n : log(n);
-    }
+    root.value = 0;
     root.ancestor = NULL_NODE;
     root.site = self->last_site;
     root.current = root.value;
-    if (self->sample_predecessor != NULL) {
-        /* No node has been stamped with a site (see
-         * tsls_hmm_compute_num_inheriting) */
-        memset(self->touched, 0xff, self->num_nodes * sizeof(*self->touched));
-    }
-    if (mode == MODE_VITERBI) {
-        /* The numbering is of a tree of the last run */
-        tsls_hmm_clear_numbering(self);
-        self->currents_stale = false;
-    }
-    ret = tsls_hmm_init_sweep(
-        self, &tp, position[first_site], &root, num_below, children);
+    entering.value = INFINITY;
+    entering.ancestor = NULL_NODE;
+    entering.current = entering.value;
+    /* The numbering is of a tree of the last run */
+    tsls_hmm_clear_numbering(self);
+    self->currents_stale = false;
+    ret = tsls_hmm_init_sweep(self, &tp, position[start], &root, NULL, NULL);
     if (ret != 0) {
         goto out;
     }
-    transition.pending = false;
-    transition.entering_value = 0;
     new_tree = true;
 
-    for (site = first_site; start <= site && site < end; site += direction) {
-        if (self->sample_predecessor != NULL) {
-            self->sample_left.node = NULL_NODE;
-            self->left_cost = INFINITY;
-        }
+    for (site = start; site < end; site++) {
         while (!(
             tp.interval.left <= position[site] && position[site] < tp.interval.right)) {
-            valid = direction > 0 ? tsk_tree_position_next(&tp)
-                                  : tsk_tree_position_prev(&tp);
+            valid = tsk_tree_position_next(&tp);
             assert(valid);
             (void) valid;
-            if (mode == MODE_BACKWARD) {
-                entering.value = transition.entering_value;
-            }
-            /* In Viterbi, as of the last site */
+            /* As of the last site */
             entering.site = self->last_site;
-            entering.current = entering.value;
-            num_left = tsls_hmm_update_tree(
-                self, &tp, &entering, recorder, num_below, children);
-            if (self->sample_predecessor != NULL) {
-                tsls_hmm_sample_left_node(self, num_left);
-            } else if (mode == MODE_FORWARD) {
-                tsls_hmm_sum_left_nodes(self, num_left, &self->left_total);
-            } else if (track_left) {
+            num_left = tsls_hmm_update_tree(self, &tp, &entering, recorder, NULL, NULL);
+            if (track_left) {
                 tsls_hmm_best_left_node(self, num_left);
             }
             tsls_hmm_remove_left_nodes(self, num_left, recorder);
@@ -3331,61 +3303,48 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
         }
         if (self->flags & TSLS_EXTENDED_CHECKS) {
             tsls_hmm_check_tree(self);
-            if (mode == MODE_VITERBI) {
-                tsls_hmm_check_costs(self);
+            tsls_hmm_check_costs(self);
+        }
+        if (skip_dead && new_tree) {
+            /* Scan forward rather than binary search: trees often
+             * span only a site or two, so the scans add up to a pass
+             * over the sites. */
+            self->tree_end_site = site + 1;
+            while (self->tree_end_site < end
+                   && position[self->tree_end_site] < tp.interval.right) {
+                self->tree_end_site++;
+            }
+            if (self->tree_end_site - site >= self->sparse_min_sites) {
+                ret = tsls_hmm_number_tree(self, site);
+                if (ret != 0) {
+                    goto out;
+                }
             }
         }
-        if (mode == MODE_VITERBI) {
-            if (skip_dead && new_tree) {
-                /* Scan forward rather than binary search: trees often
-                 * span only a site or two, so the scans add up to a pass
-                 * over the sites. */
-                self->tree_end_site = site + 1;
-                while (self->tree_end_site < end
-                       && position[self->tree_end_site] < tp.interval.right) {
-                    self->tree_end_site++;
-                }
-                if (self->tree_end_site - site >= self->sparse_min_sites) {
-                    ret = tsls_hmm_number_tree(self, site);
-                    if (ret != 0) {
-                        goto out;
-                    }
-                }
-            }
-            new_tree = false;
-            /* The changes from here on are the site's own */
-            self->recorder.num_transition = self->recorder.size;
-            tsls_recorder_next_stamp(&self->recorder);
-            handled = 0;
-            if (self->tree_numbered) {
-                handled
-                    = tsls_hmm_process_site_viterbi_sparse(self, site, haplotype[site]);
-            }
-            if (handled < 0) {
-                ret = handled;
-            } else if (handled == 0) {
-                if (self->currents_stale) {
-                    tsls_hmm_refresh_currents(self);
-                }
-                ret = tsls_hmm_process_site_viterbi_dense(
-                    self, site, haplotype[site], skip_dead, output);
-                if (ret == 0 && self->tree_numbered) {
-                    tsls_hmm_set_list_index(self);
-                    self->num_prev_touched = 0;
-                }
-            }
-            tsls_recorder_next_stamp(&self->recorder);
-            self->left_cost = INFINITY;
-            self->left_node = NULL_NODE;
-        } else if (self->sample_predecessor != NULL) {
-            ret = tsls_hmm_process_site_sample(self, site, haplotype[site]);
-        } else if (mode == MODE_FORWARD) {
-            ret = tsls_hmm_process_site_forward(
-                self, site, haplotype[site], &previous_total, output);
-        } else {
-            ret = tsls_hmm_process_site_backward(self, site, haplotype[site],
-                forward_normalisation_factor, &transition, output);
+        new_tree = false;
+        /* The changes from here on are the site's own */
+        self->recorder.num_transition = self->recorder.size;
+        tsls_recorder_next_stamp(&self->recorder);
+        handled = 0;
+        if (self->tree_numbered) {
+            handled = tsls_hmm_process_site_viterbi_sparse(self, site, haplotype[site]);
         }
+        if (handled < 0) {
+            ret = handled;
+        } else if (handled == 0) {
+            if (self->currents_stale) {
+                tsls_hmm_refresh_currents(self);
+            }
+            ret = tsls_hmm_process_site_viterbi_dense(
+                self, site, haplotype[site], skip_dead, output);
+            if (ret == 0 && self->tree_numbered) {
+                tsls_hmm_set_list_index(self);
+                self->num_prev_touched = 0;
+            }
+        }
+        tsls_recorder_next_stamp(&self->recorder);
+        self->left_cost = INFINITY;
+        self->left_node = NULL_NODE;
         if (ret != 0) {
             goto out;
         }
@@ -3395,6 +3354,204 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
         self->stats_max_values
             = TSK_MAX(self->stats_max_values, (size_t) self->num_likelihood_nodes);
         self->stats_total_updated += self->site_num_updated;
+    }
+out:
+    tsk_tree_position_free(&tp);
+    return ret;
+}
+
+/* The forward pass that samples a path, over the sites [start, end). */
+static int WARN_UNUSED
+tsls_hmm_run_sample(
+    tsls_hmm_t *self, tsk_id_t start, tsk_id_t end, const tsls_allele_t *haplotype)
+{
+    int ret = 0;
+    tsk_tree_position_t tp;
+    const double *restrict position = self->sites_position;
+    /* The numbers of nodes below each node are kept for the sums over the
+     * nodes, and the child lists to draw a node among those that inherit a
+     * value, by going down the tree from the node that has it */
+    int64_t *num_below = self->num_below;
+    tsls_children_t *children = &self->children;
+    /* The values are costs, as in Viterbi: a node that enters the tree can
+     * only be reached by a recombination */
+    tsls_likelihood_t root, entering;
+    tsk_id_t site;
+    int num_left;
+    bool valid;
+
+    tsk_tree_position_init(&tp, self->tree_sequence, 0);
+    ret = check_haplotype(self->index, haplotype, start, end);
+    if (ret != 0) {
+        goto out;
+    }
+    /* The site of a value is that of the last switch on the path to it,
+     * which starts as the site before the first */
+    self->last_site = start - 1;
+    self->start_site = start;
+    self->end_site = end;
+    /* The uniform distribution over the nodes */
+    root.value = log(tsls_model_num_nodes(self->index, self->model, start));
+    root.ancestor = NULL_NODE;
+    root.site = self->last_site;
+    root.current = root.value;
+    entering.value = INFINITY;
+    entering.ancestor = NULL_NODE;
+    entering.current = entering.value;
+    /* No node has been stamped with a site (see
+     * tsls_hmm_compute_num_inheriting) */
+    memset(self->touched, 0xff, self->num_nodes * sizeof(*self->touched));
+    ret = tsls_hmm_init_sweep(self, &tp, position[start], &root, num_below, children);
+    if (ret != 0) {
+        goto out;
+    }
+    for (site = start; site < end; site++) {
+        self->sample_left.node = NULL_NODE;
+        self->left_cost = INFINITY;
+        while (!(
+            tp.interval.left <= position[site] && position[site] < tp.interval.right)) {
+            valid = tsk_tree_position_next(&tp);
+            assert(valid);
+            (void) valid;
+            entering.site = self->last_site;
+            num_left
+                = tsls_hmm_update_tree(self, &tp, &entering, NULL, num_below, children);
+            tsls_hmm_sample_left_node(self, num_left);
+            tsls_hmm_remove_left_nodes(self, num_left, NULL);
+        }
+        if (self->flags & TSLS_EXTENDED_CHECKS) {
+            tsls_hmm_check_tree(self);
+        }
+        ret = tsls_hmm_process_site_sample(self, site, haplotype[site]);
+        if (ret != 0) {
+            goto out;
+        }
+        self->last_site = site;
+    }
+out:
+    tsk_tree_position_free(&tp);
+    return ret;
+}
+
+/* The forward algorithm over all the sites, of which there is at least
+ * one. */
+static int WARN_UNUSED
+tsls_hmm_run_forward(
+    tsls_hmm_t *self, const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output)
+{
+    int ret = 0;
+    tsk_tree_position_t tp;
+    const double *restrict position = self->sites_position;
+    const tsk_id_t num_sites = (tsk_id_t) self->num_sites;
+    int64_t *num_below = self->num_below;
+    double previous_total = -1;
+    /* The sum of the likelihoods of the nodes that have left the tree
+     * since the last site, for the conserving model */
+    double left_total = 0;
+    /* The algorithm starts from the uniform distribution over the nodes,
+     * and a node that enters the tree has likelihood 0 */
+    tsls_likelihood_t root, entering;
+    tsk_id_t site;
+    int num_left;
+    bool valid;
+
+    tsk_tree_position_init(&tp, self->tree_sequence, 0);
+    ret = check_haplotype(self->index, haplotype, 0, num_sites);
+    if (ret != 0) {
+        goto out;
+    }
+    root.value = 1 / tsls_model_num_nodes(self->index, self->model, 0);
+    root.ancestor = NULL_NODE;
+    root.site = 0;
+    root.current = root.value;
+    entering.value = 0;
+    entering.ancestor = NULL_NODE;
+    entering.site = 0;
+    entering.current = entering.value;
+    ret = tsls_hmm_init_sweep(self, &tp, position[0], &root, num_below, NULL);
+    if (ret != 0) {
+        goto out;
+    }
+    for (site = 0; site < num_sites; site++) {
+        while (!(
+            tp.interval.left <= position[site] && position[site] < tp.interval.right)) {
+            valid = tsk_tree_position_next(&tp);
+            assert(valid);
+            (void) valid;
+            num_left = tsls_hmm_update_tree(self, &tp, &entering, NULL, num_below, NULL);
+            tsls_hmm_sum_left_nodes(self, num_left, &left_total);
+            tsls_hmm_remove_left_nodes(self, num_left, NULL);
+        }
+        if (self->flags & TSLS_EXTENDED_CHECKS) {
+            tsls_hmm_check_tree(self);
+        }
+        ret = tsls_hmm_process_site_forward(
+            self, site, haplotype[site], &previous_total, &left_total, output);
+        if (ret != 0) {
+            goto out;
+        }
+    }
+out:
+    tsk_tree_position_free(&tp);
+    return ret;
+}
+
+/* The backward algorithm over all the sites, of which there is at least
+ * one, from the last to the first. */
+static int WARN_UNUSED
+tsls_hmm_run_backward(tsls_hmm_t *self, const tsls_allele_t *haplotype,
+    const double *forward_normalisation_factor, tsls_compressed_matrix_t *output)
+{
+    int ret = 0;
+    tsk_tree_position_t tp;
+    backward_transition_t transition;
+    const double *restrict position = self->sites_position;
+    const tsk_id_t num_sites = (tsk_id_t) self->num_sites;
+    int64_t *num_below = self->num_below;
+    /* The algorithm starts from 1 at every node. A node that enters the
+     * tree has the value that the transition gives it. */
+    tsls_likelihood_t root, entering;
+    tsk_id_t site;
+    int num_left;
+    bool valid;
+
+    tsk_tree_position_init(&tp, self->tree_sequence, 0);
+    ret = check_haplotype(self->index, haplotype, 0, num_sites);
+    if (ret != 0) {
+        goto out;
+    }
+    root.value = 1;
+    root.ancestor = NULL_NODE;
+    root.site = 0;
+    root.current = root.value;
+    entering.ancestor = NULL_NODE;
+    entering.site = 0;
+    ret = tsls_hmm_init_sweep(
+        self, &tp, position[num_sites - 1], &root, num_below, NULL);
+    if (ret != 0) {
+        goto out;
+    }
+    transition.pending = false;
+    transition.entering_value = 0;
+    for (site = num_sites - 1; site >= 0; site--) {
+        while (!(
+            tp.interval.left <= position[site] && position[site] < tp.interval.right)) {
+            valid = tsk_tree_position_prev(&tp);
+            assert(valid);
+            (void) valid;
+            entering.value = transition.entering_value;
+            entering.current = entering.value;
+            num_left = tsls_hmm_update_tree(self, &tp, &entering, NULL, num_below, NULL);
+            tsls_hmm_remove_left_nodes(self, num_left, NULL);
+        }
+        if (self->flags & TSLS_EXTENDED_CHECKS) {
+            tsls_hmm_check_tree(self);
+        }
+        ret = tsls_hmm_process_site_backward(self, site, haplotype[site],
+            forward_normalisation_factor, &transition, output);
+        if (ret != 0) {
+            goto out;
+        }
     }
 out:
     tsk_tree_position_free(&tp);
@@ -4052,7 +4209,7 @@ tsls_hmm_viterbi(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t sta
     if (ret != 0) {
         goto out;
     }
-    ret = tsls_hmm_run(self, MODE_VITERBI, start, end, haplotype, NULL, output);
+    ret = tsls_hmm_run_viterbi(self, start, end, haplotype, output);
     if (ret != 0) {
         goto out;
     }
@@ -4150,7 +4307,7 @@ tsls_hmm_sample_path(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t
     }
     self->params.sample_ties = false;
     self->sample_log_likelihood = 0;
-    ret = tsls_hmm_run(self, MODE_FORWARD, start, end, haplotype, NULL, NULL);
+    ret = tsls_hmm_run_sample(self, start, end, haplotype);
     if (ret == 0) {
         ret = tsls_hmm_run_sampled_traceback(self, start, end, matched_haplotype,
             path_length, path_left, path_right, path_parent);
@@ -4178,8 +4335,7 @@ tsls_hmm_forward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
         goto out;
     }
     if (self->num_sites > 0) {
-        ret = tsls_hmm_run(
-            self, MODE_FORWARD, 0, (tsk_id_t) self->num_sites, haplotype, NULL, output);
+        ret = tsls_hmm_run_forward(self, haplotype, output);
     }
 out:
     tsls_hmm_clear_params(self);
@@ -4209,8 +4365,8 @@ tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
         }
     }
     if (self->num_sites > 0) {
-        ret = tsls_hmm_run(self, MODE_BACKWARD, 0, (tsk_id_t) self->num_sites, haplotype,
-            forward_normalisation_factor, output);
+        ret = tsls_hmm_run_backward(
+            self, haplotype, forward_normalisation_factor, output);
     }
 out:
     tsls_hmm_clear_params(self);

@@ -272,9 +272,6 @@ typedef struct {
     int flags;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
-    /* The sum of the forward values of the nodes that have left the tree
-     * since the last site, which the conserving model recombines */
-    double left_total;
     const tsls_index_t *index;
     const tsk_treeseq_t *tree_sequence;
     size_t num_nodes;
@@ -303,8 +300,6 @@ typedef struct {
     double *emission_base;
     double *stay_cost;
     double start_cost;
-    /* The algorithm running (MODE_VITERBI etc. in hmm.c) */
-    int mode;
     /* One predecessor per site in the window during a posterior draw.
      * All destinations have the same conditional predecessor distribution
      * on recombination. sample_left is drawn from the departing nodes. */
@@ -414,7 +409,7 @@ typedef struct {
     bool currents_stale;
     /* The number of sites of the last Viterbi run that were sparse */
     size_t num_sparse_sites;
-    /* Statistics of the last run: over the sites processed, the total and
+    /* Statistics of the last Viterbi run: over the sites processed, the total and
      * maximum length of the likelihood list after each site, and the total
      * number of nodes whose values were computed (site_num_updated, set by
      * each site's processing) */

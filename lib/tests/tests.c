@@ -3143,11 +3143,9 @@ test_pruning(void)
 static void
 test_statistics(void)
 {
-    int ret;
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
     tsls_hmm_params_t params = { rho_values, mu_values, 0, 0, false };
     tsls_allele_t h[MAX_TEST_SITES];
-    tsls_compressed_matrix_t fm, bm;
     fixture_t fixture;
     tsls_hmm_t *sparse = &fixture.hmm[HMM_DEFAULT];
     tsls_hmm_t *dense = &fixture.hmm[HMM_DENSE];
@@ -3193,22 +3191,6 @@ test_statistics(void)
     CU_ASSERT_EQUAL(dense->stats_num_sites, 10);
     CU_ASSERT_EQUAL(
         tsls_hmm_get_mean_num_values(dense), (double) dense->stats_total_values / 10);
-
-    /* Forward and backward update the nodes whose values they store */
-    fixture_matrix_alloc(&fixture, &fm);
-    fixture_matrix_alloc(&fixture, &bm);
-    ret = tsls_hmm_forward(dense, &params, h, &fm);
-    CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_updated(dense),
-        (double) tsls_compressed_matrix_get_total_values(&fm) / m);
-    CU_ASSERT(
-        tsls_hmm_get_mean_num_values(dense) <= tsls_hmm_get_mean_num_updated(dense));
-    ret = tsls_hmm_backward(dense, &params, h, fm.normalisation_factor, &bm);
-    CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT_EQUAL(tsls_hmm_get_mean_num_updated(dense),
-        (double) tsls_compressed_matrix_get_total_values(&bm) / m);
-    tsls_compressed_matrix_free(&fm);
-    tsls_compressed_matrix_free(&bm);
     fixture_free(&fixture);
 }
 

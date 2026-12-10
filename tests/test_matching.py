@@ -1628,19 +1628,6 @@ class TestPerSiteRates:
 
 
 class TestNodeStatistics:
-    def test_forward_backward_updated_match_stored(self):
-        ts = wright_fisher_ts(0, num_trees_hint=3)
-        A, present, _ = reference.node_states(ts, ALLELES)
-        am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES))
-        for h in noisy_queries(ts, A, present, 0):
-            fm = am.forward_matrix(h, 0.02, 0.01)
-            # Each site's values are stored before they are coalesced
-            assert am.mean_num_updated == pytest.approx(np.mean(np.diff(fm.offsets)))
-            assert 0 < am.mean_num_values <= am.max_num_values
-            assert am.max_num_values <= np.max(np.diff(fm.offsets))
-            bm = am.backward_matrix(h, 0.02, 0.01, fm.normalisation_factor)
-            assert am.mean_num_updated == pytest.approx(np.mean(np.diff(bm.offsets)))
-
     def test_viterbi_sparse_updates_fewer(self):
         ts = wright_fisher_ts(1, num_trees_hint=0)
         A, present, _ = reference.node_states(ts, ALLELES)
