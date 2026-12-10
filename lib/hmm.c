@@ -3225,6 +3225,23 @@ out:
  * and whether to record the changes, keep the numbers of nodes below each
  * node, or keep the child lists. */
 
+/* Move Viterbi's tree to the position of tp, which is the next tree's. It
+ * is out of line to keep the loops over the edges apart from the loop over
+ * the sites, which has many more values to keep in registers. */
+static NOINLINE void
+tsls_viterbi_update_tree(tsls_viterbi_t *self, const tsk_tree_position_t *tp,
+    const tsls_likelihood_t *entering, bool track_left)
+{
+    int num_left;
+
+    num_left = tsls_state_update_tree(
+        &self->state, tp, entering, &self->recorder, NULL, NULL);
+    if (track_left) {
+        tsls_viterbi_best_left_node(self, num_left);
+    }
+    tsls_state_remove_left_nodes(&self->state, num_left, &self->recorder);
+}
+
 /* The forward pass of Viterbi over the sites [start, end). */
 static int WARN_UNUSED
 tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
@@ -3239,13 +3256,11 @@ tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     /* In the conserving model, we keep the best of the nodes that leave
      * the tree before a site */
     const bool track_left = tsls_model_is_conserving(self->model);
-    /* The changes are recorded for the traceback */
-    tsls_recorder_t *recorder = &self->recorder;
     /* The values of the roots of the first tree, and of a node that enters
      * the tree: one that can only be reached by a recombination */
     tsls_likelihood_t root, entering;
     tsk_id_t site;
-    int num_left, handled;
+    int handled;
     bool valid, new_tree;
 
     tsk_tree_position_init(&tp, self->state.index->tree_sequence, 0);
@@ -3298,12 +3313,7 @@ tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
             (void) valid;
             /* As of the last site */
             entering.site = self->last_site;
-            num_left = tsls_state_update_tree(
-                &self->state, &tp, &entering, recorder, NULL, NULL);
-            if (track_left) {
-                tsls_viterbi_best_left_node(self, num_left);
-            }
-            tsls_state_remove_left_nodes(&self->state, num_left, recorder);
+            tsls_viterbi_update_tree(self, &tp, &entering, track_left);
             /* The numbering is for one tree (see tsls_viterbi_number_tree) */
             self->tree_numbered = false;
             new_tree = true;
