@@ -444,10 +444,11 @@ typedef struct {
     tsls_state_t state;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
-    /* The number of nodes in the subtree below each node, including itself */
-    int64_t *num_below;
+    /* The number of nodes in the subtree below each node, including itself.
+     * A count of nodes is 32 bits, as the id of a node is. */
+    int32_t *num_below;
     /* The number of nodes in the tree that inherit each likelihood value */
-    int64_t *num_inheriting;
+    int32_t *num_inheriting;
 } tsls_forward_t;
 
 /* The backward algorithm: as tsls_forward_t, for the alleles after each
@@ -457,8 +458,8 @@ typedef struct {
 typedef struct {
     tsls_state_t state;
     int model;
-    int64_t *num_below;
-    int64_t *num_inheriting;
+    int32_t *num_below;
+    int32_t *num_inheriting;
 } tsls_backward_t;
 
 /* Samples a copying path from its posterior distribution given a
@@ -480,8 +481,8 @@ typedef struct {
     tsk_id_t start_site;
     tsk_id_t end_site;
     tsk_id_t last_site;
-    int64_t *num_below;
-    int64_t *num_inheriting;
+    int32_t *num_below;
+    int32_t *num_inheriting;
     /* A node is drawn among those that inherit a value by going down the
      * tree from the node that has it. stamp_site[u] is the site at which
      * num_inheriting[u] was last set for a node u with no value of its

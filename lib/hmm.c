@@ -1177,7 +1177,7 @@ tsls_state_remove_left_nodes(tsls_state_t *self, int num_left, tsls_recorder_t *
 
 static inline void
 tsls_state_update_num_below(
-    const tsls_state_t *self, int64_t *restrict num_below, tsk_id_t u, int64_t delta)
+    const tsls_state_t *self, int32_t *restrict num_below, tsk_id_t u, int32_t delta)
 {
     const tsls_node_t *restrict tree = self->tree;
 
@@ -1265,7 +1265,7 @@ tsls_children_unlink(tsls_children_t *self, tsk_id_t parent, tsk_id_t child)
 static ALWAYS_INLINE void
 tsls_state_remove_edge(tsls_state_t *self, tsk_id_t p, tsk_id_t c,
     tsk_id_t *restrict isolated, int *num_isolated, tsls_recorder_t *recorder,
-    int64_t *num_below, tsls_children_t *children)
+    int32_t *num_below, tsls_children_t *children)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     tsk_id_t a;
@@ -1314,7 +1314,7 @@ tsls_state_remove_edge(tsls_state_t *self, tsk_id_t p, tsk_id_t c,
  * so are the child lists if children is not NULL. */
 static ALWAYS_INLINE void
 tsls_state_insert_edge(tsls_state_t *self, tsk_id_t p, tsk_id_t c,
-    const tsls_likelihood_t *entering, tsls_recorder_t *recorder, int64_t *num_below,
+    const tsls_likelihood_t *entering, tsls_recorder_t *recorder, int32_t *num_below,
     tsls_children_t *children)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
@@ -1355,7 +1355,7 @@ tsls_state_insert_edge(tsls_state_t *self, tsk_id_t p, tsk_id_t c,
  * them, and then calls tsls_state_remove_left_nodes. */
 static ALWAYS_INLINE int
 tsls_state_update_tree(tsls_state_t *self, const tsk_tree_position_t *tp,
-    const tsls_likelihood_t *entering, tsls_recorder_t *recorder, int64_t *num_below,
+    const tsls_likelihood_t *entering, tsls_recorder_t *recorder, int32_t *num_below,
     tsls_children_t *children)
 {
     const tsls_edge_t *restrict out = tsls_index_get_edges(self->index, tp->out.order);
@@ -1437,7 +1437,7 @@ tsls_state_reset_nodes(tsls_node_t *restrict tree, tsls_likelihood_t *restrict L
  * tsinfer ancestor match), so it is kept out of its callers. */
 static NOINLINE int WARN_UNUSED
 tsls_state_init(tsls_state_t *self, tsk_tree_position_t *tp, double position,
-    const tsls_likelihood_t *root, int64_t *num_below, tsls_children_t *children)
+    const tsls_likelihood_t *root, int32_t *num_below, tsls_children_t *children)
 {
     int ret = 0;
     const size_t N = self->num_nodes;
@@ -1594,8 +1594,8 @@ tsls_state_coalesce_likelihoods(tsls_state_t *self, const bool match_sites)
  * the nodes without a likelihood that have one below them too, which are
  * stamped with the site (see tsls_sampler_draw_node). */
 static ALWAYS_INLINE void
-tsls_state_compute_num_inheriting(tsls_state_t *self, const int64_t *restrict num_below,
-    int64_t *restrict num_inheriting, tsk_id_t *restrict stamp, const tsk_id_t site)
+tsls_state_compute_num_inheriting(tsls_state_t *self, const int32_t *restrict num_below,
+    int32_t *restrict num_inheriting, tsk_id_t *restrict stamp, const tsk_id_t site)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     tsls_node_t *restrict tree = self->tree;
@@ -1632,7 +1632,7 @@ tsls_state_compute_num_inheriting(tsls_state_t *self, const int64_t *restrict nu
 /* Returns the sum of the likelihoods over all the nodes in the tree. */
 static double
 tsls_state_total_likelihood(
-    const tsls_state_t *self, const int64_t *restrict num_inheriting)
+    const tsls_state_t *self, const int32_t *restrict num_inheriting)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     const tsk_id_t *restrict L_nodes = self->likelihood_nodes;
@@ -1648,9 +1648,13 @@ tsls_state_total_likelihood(
     return total;
 }
 
+/* A count of nodes is at most the number of nodes of the tree sequence, and
+ * is kept in 32 bits, as the ids of the nodes are. */
+typedef char tsls_node_ids_are_32_bit[sizeof(tsk_id_t) == sizeof(int32_t) ? 1 : -1];
+
 /* The arrays of counts that the sums over the nodes of a tree use. */
 static int WARN_UNUSED
-tsls_counts_alloc(int64_t **num_below, int64_t **num_inheriting, size_t num_nodes)
+tsls_counts_alloc(int32_t **num_below, int32_t **num_inheriting, size_t num_nodes)
 {
     *num_below = tsls_large_alloc((num_nodes + 1) * sizeof(**num_below));
     *num_inheriting = tsls_large_alloc((num_nodes + 1) * sizeof(**num_inheriting));
@@ -1855,7 +1859,7 @@ tsls_forward_run_sites(tsls_forward_t *self, const tsls_allele_t *haplotype,
     tsk_tree_position_t tp;
     const double *restrict position = self->state.index->sites_position;
     const tsk_id_t num_sites = (tsk_id_t) self->state.index->num_sites;
-    int64_t *num_below = self->num_below;
+    int32_t *num_below = self->num_below;
     double previous_total = -1;
     /* The sum of the likelihoods of the nodes that have left the tree
      * since the last site, for the conserving model */
@@ -2050,7 +2054,7 @@ tsls_backward_run_sites(tsls_backward_t *self, const tsls_allele_t *haplotype,
     backward_transition_t transition;
     const double *restrict position = self->state.index->sites_position;
     const tsk_id_t num_sites = (tsk_id_t) self->state.index->num_sites;
-    int64_t *num_below = self->num_below;
+    int32_t *num_below = self->num_below;
     /* The algorithm starts from 1 at every node. A node that enters the
      * tree has the value that the transition gives it. */
     tsls_likelihood_t root, entering;
@@ -2355,7 +2359,7 @@ tsls_sampler_run_sites(
     /* The numbers of nodes below each node are kept for the sums over the
      * nodes, and the child lists to draw a node among those that inherit a
      * value, by going down the tree from the node that has it */
-    int64_t *num_below = self->num_below;
+    int32_t *num_below = self->num_below;
     tsls_children_t *children = &self->children;
     /* The values are costs, as in Viterbi: a node that enters the tree can
      * only be reached by a recombination */
