@@ -131,14 +131,14 @@ print(sequence(h))
 ```
 
 {meth}`tsls.Viterbi.run_matrix` returns the values that Viterbi keeps as
-well as the path. The value of a node at a site is the likelihood of the
+well as the path, as a `(path, matrix)` tuple. The value of a node at a site is the likelihood of the
 best path that ends on that node there, as a fraction of the best node's.
 Dividing its logarithm by the logarithm of `e` turns it into the number of
 mismatches that the node is behind the best node:
 
 ```{code-cell}
-def print_behind(match):
-    V = match.matrix.decode()
+def print_behind(matrix):
+    V = matrix.decode()
     print("site " + "".join(f"{node:>6}" for node in range(ts.num_nodes)))
     for site, values in enumerate(V):
         row = ""
@@ -150,9 +150,9 @@ def print_behind(match):
         print(f"{site:>4} " + row)
 
 
-exact = viterbi.run_matrix(h, recombination, mismatch)
+exact, exact_matrix = viterbi.run_matrix(h, recombination, mismatch)
 print("Copied from node", exact.parent, "at a cost of", cost(exact, h))
-print_behind(exact)
+print_behind(exact_matrix)
 ```
 
 Read down the column of a node to follow it along the sequence. Node 4 is
@@ -179,9 +179,11 @@ budget, less a little to allow for rounding. With a budget of one mismatch:
 ```{code-cell}
 threshold = tsls.path_threshold(1, mismatch, len(alleles))
 print("Threshold:", threshold)
-pruned = viterbi.run_matrix(h, recombination, mismatch, prune_threshold=threshold)
+pruned, pruned_matrix = viterbi.run_matrix(
+    h, recombination, mismatch, prune_threshold=threshold
+)
 print("Copied from node", pruned.parent, "at a cost of", cost(pruned, h))
-print_behind(pruned)
+print_behind(pruned_matrix)
 ```
 
 A dot is a node that was dropped: every node that was two or more behind.
@@ -190,8 +192,8 @@ with the same value as its parent in the tree has no value of its own, so
 both counts are less than the 77 entries of the table.)
 
 ```{code-cell}
-print("Values kept, exact:", len(exact.matrix.values))
-print("Values kept, pruned:", len(pruned.matrix.values))
+print("Values kept, exact:", len(exact_matrix.values))
+print("Values kept, pruned:", len(pruned_matrix.values))
 ```
 
 ## Why the result can be trusted
@@ -303,7 +305,7 @@ pass has a budget of 3 and returns a path that costs 3, which settles it.
 
 Pruning reduces the number of values that Viterbi keeps and updates at
 each site, and so the memory for the traceback:
-`match.mean_traceback_size` is the mean number kept at a site. On a tree
+`match.stats.mean_traceback_size` is the mean number kept at a site. On a tree
 as small as this one that is of no importance. On a tree of many thousands
 of sequences, most nodes are more than a mismatch or two behind the best
 node at most sites, and a small budget drops them.

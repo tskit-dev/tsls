@@ -35,12 +35,13 @@ haplotype, use the classes below.
 .. autoclass:: tsls.Viterbi(index, *, model="all_nodes")
     :members: run, run_matrix
 
-.. autoclass:: tsls.ViterbiPath
-
 .. autoclass:: tsls.PathSampler(index, *, model="all_nodes")
     :members: run
 
-.. autoclass:: tsls.SampledPath
+.. autoclass:: tsls.Path
+
+.. autoclass:: tsls.ViterbiStats
+    :members:
 
 .. autoclass:: tsls.Forward(index, *, model="all_nodes")
     :members: run

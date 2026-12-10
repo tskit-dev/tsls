@@ -4,6 +4,7 @@ the matrix-based reference implementation in reference.py.
 """
 
 import concurrent.futures
+import dataclasses
 import itertools
 
 import msprime
@@ -314,7 +315,7 @@ def check_allele_probabilities(index, h, rho, mu, A, F, B, c, *, rtol=1e-12):
 
 def assert_matches_equal(match1, match2):
     """
-    Check that two ViterbiPaths have the same path and matched haplotype.
+    Check that two Paths have the same path and matched haplotype.
     """
     for attr in [
         "left",
@@ -346,7 +347,7 @@ def path_by_site(ts, left, right, parent, start=0, end=None):
 
 def check_breakpoint_ranges(ts, match, args, start=0, *, forced=False):
     """
-    Check the left_min and left_max of the ViterbiPath against the
+    Check the left_min and left_max of the Path against the
     reference and return the number of breakpoints that can move, where
     args are the arguments of the reference from A to n for the sites
     matched, the first of which is start, and forced is the reference's
@@ -892,7 +893,7 @@ class TestBreakpointRanges:
         ts, h, expected = self.two_parents("one_tree")
         viterbi = tsls.Viterbi(tsls.Index(ts), extended_checks=True)
         for rho, mu in self.rates(20):
-            match = viterbi.run_matrix(h, rho, mu)
+            match = viterbi.run_matrix(h, rho, mu).path
             assert (match.left_min[0], match.left_max[0]) == expected
 
     @pytest.mark.parametrize("seed", range(6))
@@ -1132,7 +1133,7 @@ class TestInterface:
         assert viterbi.total_memory > 0
         h = np.zeros(ts.num_sites, dtype=np.int8)
         match = viterbi.run(h, 1e-2, 1e-2)
-        assert match.mean_traceback_size > 0
+        assert match.stats.mean_traceback_size > 0
 
     def test_repeated_runs(self):
         # Running each algorithm repeatedly on the same object gives the
@@ -1183,7 +1184,7 @@ class TestPruning:
         viterbi = make_matcher(ts)
         match1 = viterbi.run(h, 0.05, 0.02)
         match2 = viterbi.run(h, 0.05, 0.02, prune_threshold=0.5)
-        assert match2.mean_traceback_size < match1.mean_traceback_size
+        assert match2.stats.mean_traceback_size < match1.stats.mean_traceback_size
 
     @pytest.mark.parametrize("threshold", [2, -1, np.nan])
     def test_bad_prune_threshold(self, threshold):
@@ -1242,8 +1243,8 @@ class TestViterbiMatrix:
         rho_a = np.full(m, rho)
         mu_a = np.full(m, mu)
         for h in queries(ts, A, present):
-            match = viterbi.run_matrix(h, rho, mu)
-            vm = match.matrix
+            match, matrix = viterbi.run_matrix(h, rho, mu)
+            vm = matrix
             V, c = reference.viterbi_matrix(
                 A, present, continuous, h, rho_a, mu_a, len(ALLELES), n
             )
@@ -1260,10 +1261,10 @@ class TestViterbiMatrix:
         A, present, _ = reference.node_states(ts, ALLELES)
         viterbi = make_matcher(ts)
         for h in queries(ts, A, present):
-            match = viterbi.run_matrix(h, 0.05, 0.02)
-            vm = match.matrix
+            match, matrix = viterbi.run_matrix(h, 0.05, 0.02)
+            vm = matrix
             sizes = np.diff(vm.offsets)
-            assert np.mean(sizes) == pytest.approx(match.mean_traceback_size)
+            assert np.mean(sizes) == pytest.approx(match.stats.mean_traceback_size)
             assert len(vm.flags) == len(vm.nodes)
             assert set(np.unique(vm.flags)) <= {0, 1}
 
@@ -1391,8 +1392,8 @@ class TestSparse:
                 values.append(reference.path_log_likelihood(*args, path))
                 check_breakpoint_ranges(ts, match, args)
                 matches.append(match)
-            num_sparse_sites += matches[0].num_sparse_sites
-            assert matches[1].num_sparse_sites == 0
+            num_sparse_sites += matches[0].stats.num_sparse_sites
+            assert matches[1].stats.num_sparse_sites == 0
             assert values[0] == pytest.approx(values[1], rel=1e-9)
             optimum = reference.viterbi_log_likelihood(
                 A, present, continuous, h, rho, mu, len(ALLELES), n
@@ -1459,7 +1460,7 @@ class TestSparse:
             assert value == pytest.approx(
                 reference.viterbi_log_likelihood(*args), rel=1e-9
             )
-            num_sparse_sites += match.num_sparse_sites
+            num_sparse_sites += match.stats.num_sparse_sites
         assert num_sparse_sites > 0
 
     def test_sites_without_mutations(self):
@@ -1511,8 +1512,8 @@ class TestSparse:
         m = ts.num_sites
         h = np.zeros(m, dtype=np.int8)
         viterbi = tsls.Viterbi(tsls.Index(ts, alleles=ALLELES))
-        match = viterbi.run_matrix(h, 0.02, 0.01)
-        assert match.num_sparse_sites == 0
+        match = viterbi.run_matrix(h, 0.02, 0.01).path
+        assert match.stats.num_sparse_sites == 0
 
     def test_pruning_is_sparse(self):
         ts = wright_fisher_ts(0, num_trees_hint=0)
@@ -1520,7 +1521,7 @@ class TestSparse:
         h = np.zeros(m, dtype=np.int8)
         viterbi = tsls.Viterbi(tsls.Index(ts, alleles=ALLELES))
         match = viterbi.run(h, 0.02, 0.01, prune_threshold=1e-3)
-        assert match.num_sparse_sites > 0
+        assert match.stats.num_sparse_sites > 0
 
     def test_sparse_min_sites(self):
         # A tree is numbered if it has at least sparse_min_sites sites, and
@@ -1531,14 +1532,14 @@ class TestSparse:
         h = np.zeros(ts.num_sites, dtype=np.int8)
         viterbi = tsls.Viterbi(tsls.Index(ts, alleles=ALLELES))
         counts = [
-            viterbi.run(h, 0.02, 0.01, sparse_min_sites=x).num_sparse_sites
+            viterbi.run(h, 0.02, 0.01, sparse_min_sites=x).stats.num_sparse_sites
             for x in [1, 16, 39, 40, FULL]
         ]
         assert counts[0] > counts[1] > 0
         assert counts[1] == counts[2]
         assert counts[3] == counts[4] == 0
         # The default is 16, whatever the run before used
-        assert viterbi.run(h, 0.02, 0.01).num_sparse_sites == counts[1]
+        assert viterbi.run(h, 0.02, 0.01).stats.num_sparse_sites == counts[1]
 
     @pytest.mark.parametrize("sparse_min_sites", [0, -1])
     def test_bad_sparse_min_sites(self, sparse_min_sites):
@@ -1587,7 +1588,7 @@ class TestSparse:
             assert value == pytest.approx(
                 reference.viterbi_log_likelihood(*args), rel=1e-9
             )
-            num_sparse_sites += match.num_sparse_sites
+            num_sparse_sites += match.stats.num_sparse_sites
         assert num_sparse_sites > 0
 
 
@@ -1623,7 +1624,7 @@ class TestPerSiteRates:
             optimum = reference.viterbi_log_likelihood(*args)
             assert value == pytest.approx(optimum, rel=1e-9)
             check_breakpoint_ranges(ts, match, args)
-            num_sparse_sites += match.num_sparse_sites
+            num_sparse_sites += match.stats.num_sparse_sites
         # Sparse sites don't depend on the rates being the same at every site
         if sparse_min_sites is None and num_trees_hint == 0:
             assert num_sparse_sites > 0
@@ -1673,10 +1674,10 @@ class TestNodeStatistics:
         for h in noisy_queries(ts, A, present, 1):
             sparse = viterbi.run(h, 0.02, 0.01)
             full = viterbi.run(h, 0.02, 0.01, sparse_min_sites=FULL)
-            assert full.num_sparse_sites == 0
-            if sparse.num_sparse_sites > 0:
-                assert sparse.mean_num_updated < full.mean_num_updated
-            assert full.mean_num_updated >= full.mean_num_values
+            assert full.stats.num_sparse_sites == 0
+            if sparse.stats.num_sparse_sites > 0:
+                assert sparse.stats.mean_num_updated < full.stats.mean_num_updated
+            assert full.stats.mean_num_updated >= full.stats.mean_num_values
 
     def test_window_counts_sites(self):
         ts = wright_fisher_ts(2, num_trees_hint=2)
@@ -1684,7 +1685,7 @@ class TestNodeStatistics:
         viterbi = tsls.Viterbi(tsls.Index(ts, alleles=ALLELES))
         h = np.zeros(m, dtype=np.int8)
         match = viterbi.run(h, 0.02, 0.01, 10, 20)
-        assert match.max_num_values >= match.mean_num_values > 0
+        assert match.stats.max_num_values >= match.stats.mean_num_values > 0
 
 
 # The following tests are adapted from tskit's haplotype matching tests
@@ -2727,7 +2728,7 @@ def test_match_outside_window_is_missing():
     assert np.all(match.matched_haplotype[:2] == tsls.MISSING_DATA)
     assert np.all(match.matched_haplotype[4:] == tsls.MISSING_DATA)
     assert np.all(match.matched_haplotype[2:4] >= 0)
-    matched = viterbi.run_matrix(h, 0.01, 0.01, 1, 3).matched_haplotype
+    matched = viterbi.run_matrix(h, 0.01, 0.01, 1, 3).path.matched_haplotype
     assert np.all(matched[:1] == tsls.MISSING_DATA)
     assert np.all(matched[3:] == tsls.MISSING_DATA)
 
@@ -2743,7 +2744,7 @@ def test_viterbi_defaults():
     for other in [
         viterbi.run(h, 0.01, 0.01, 0, m),
         viterbi.run(h, 0.01, 0.01, start=0, end=m),
-        viterbi.run_matrix(h, 0.01, 0.01),
+        viterbi.run_matrix(h, 0.01, 0.01).path,
     ]:
         assert_matches_equal(match, other)
         assert (other.start, other.end) == (0, m)
@@ -2758,7 +2759,7 @@ def test_viterbi_path():
     # Copy node 4 (only in the left tree) then node 7 (only in the right)
     h = np.concatenate([A[:3, 4], A[3:, 7]])
     match = viterbi.run(h, 1e-2, 1e-3)
-    assert isinstance(match, tsls.ViterbiPath)
+    assert isinstance(match, tsls.Path)
     assert len(match.left) == len(match.right) == len(match.parent) == 2
     assert match.left.dtype == np.float64
     assert match.right.dtype == np.float64
@@ -2769,14 +2770,17 @@ def test_viterbi_path():
     assert match.matched_haplotype.dtype == np.int8
     assert match.matched_haplotype.shape == (m,)
     assert (match.start, match.end) == (0, m)
-    assert match.matrix is None
+    assert isinstance(match.stats, tsls.ViterbiStats)
 
-    match = viterbi.run_matrix(h, 1e-2, 1e-3, 1, m - 1)
-    assert isinstance(match, tsls.ViterbiPath)
+    result = viterbi.run_matrix(h, 1e-2, 1e-3, 1, m - 1)
+    assert isinstance(result, tuple)
+    assert result._fields == ("path", "matrix")
+    match, matrix = result
+    assert isinstance(match, tsls.Path)
     assert (match.start, match.end) == (1, m - 1)
-    assert isinstance(match.matrix, tsls.CompressedMatrix)
-    assert match.matrix.num_sites == m
-    assert match.matrix.flags is not None
+    assert isinstance(matrix, tsls.CompressedMatrix)
+    assert matrix.num_sites == m
+    assert matrix.flags is not None
     assert_matches_equal(match, viterbi.run(h, 1e-2, 1e-3, 1, m - 1))
 
 
@@ -2798,24 +2802,28 @@ def test_viterbi_path_statistics():
     h1, h2 = noisy_queries(ts, A, present, 1)[:2]
 
     match1 = viterbi.run(h1, 0.02, 0.01)
-    stats1 = {name: getattr(match1, name) for name in STATISTICS}
+    stats1 = dataclasses.asdict(match1.stats)
+    assert list(stats1) == STATISTICS
     # The statistics are those of the match, and not of the Viterbi
     for name in STATISTICS:
         assert not hasattr(viterbi, name)
-    assert match1.mean_traceback_size > 0
-    assert match1.max_num_values >= match1.mean_num_values > 0
-    assert match1.mean_num_updated > 0
-    assert match1.mean_delta_size > 0
-    assert match1.num_sparse_sites > 0
+    assert match1.stats.mean_traceback_size > 0
+    assert match1.stats.max_num_values >= match1.stats.mean_num_values > 0
+    assert match1.stats.mean_num_updated > 0
+    assert match1.stats.mean_delta_size > 0
+    assert match1.stats.num_sparse_sites > 0
 
     # A match keeps its statistics when the Viterbi is run again
-    match2 = viterbi.run_matrix(h2, 0.3, 0.05, 10, m - 10)
-    stats2 = {name: getattr(match2, name) for name in STATISTICS}
+    match2 = viterbi.run_matrix(h2, 0.3, 0.05, 10, m - 10).path
+    stats2 = dataclasses.asdict(match2.stats)
     assert stats2 != stats1
-    assert match2.num_sparse_sites == 0
-    assert {name: getattr(match1, name) for name in STATISTICS} == stats1
+    assert match2.stats.num_sparse_sites == 0
+    assert dataclasses.asdict(match1.stats) == stats1
     viterbi.run(h1, 0.02, 0.01)
-    assert {name: getattr(match2, name) for name in STATISTICS} == stats2
+    assert dataclasses.asdict(match2.stats) == stats2
+    # The statistics cannot be changed
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        match2.stats.num_sparse_sites = 1
 
 
 def rate_parameters(m):
@@ -2865,9 +2873,9 @@ def test_parameters_change(name):
             results.append((match, vm, fm, bm))
         (match1, vm1, fm1, bm1), (match2, vm2, fm2, bm2) = results
         assert_matches_equal(match1, match2)
-        assert_matches_equal(vm1, vm2)
-        assert match1.mean_traceback_size == match2.mean_traceback_size
-        assert match1.num_sparse_sites == match2.num_sparse_sites
+        assert_matches_equal(vm1.path, vm2.path)
+        assert match1.stats.mean_traceback_size == match2.stats.mean_traceback_size
+        assert match1.stats.num_sparse_sites == match2.stats.num_sparse_sites
         for x, y in [(vm1.matrix, vm2.matrix), (fm1, fm2), (bm1, bm2)]:
             for attr in ["normalisation_factor", "offsets", "nodes", "values"]:
                 np.testing.assert_array_equal(getattr(x, attr), getattr(y, attr))
@@ -2889,7 +2897,8 @@ def test_scalar_rates(name):
         for h in queries(ts, A, present):
             assert_matches_equal(viterbi.run(h, rho_a, mu_a), viterbi.run(h, rho, mu))
             assert_matches_equal(
-                viterbi.run_matrix(h, rho_a, mu_a), viterbi.run_matrix(h, rho, mu)
+                viterbi.run_matrix(h, rho_a, mu_a).path,
+                viterbi.run_matrix(h, rho, mu).path,
             )
             fm1 = forward.run(h, rho_a, mu_a)
             fm2 = forward.run(h, rho, mu)
@@ -2983,7 +2992,7 @@ def test_seeded_stay_strictly_worse():
         for match in (
             viterbi.run(*args, seed=seed, sparse_min_sites=1),
             viterbi.run(*args, seed=seed, sparse_min_sites=FULL),
-            viterbi.run_matrix(*args, seed=seed),
+            viterbi.run_matrix(*args, seed=seed).path,
         ):
             np.testing.assert_array_equal(match.parent, [2, 1])
             np.testing.assert_array_equal(match.left, [2, 0])
@@ -3008,7 +3017,11 @@ def test_complete_recombination_equal_costs(seed):
 def test_seeded_repeatability(method, options):
     ts = leaves_ts([[0, 0, 0]] * 4)
     viterbi = tsls.Viterbi(tsls.Index(ts))
-    run = getattr(viterbi, method)
+
+    def run(*args, **kwargs):
+        result = getattr(viterbi, method)(*args, **kwargs)
+        return result.path if method == "run_matrix" else result
+
     args = ([0, 0, 0], 1, 0.125)
     for seed in [np.int64(42), np.uint64(2**64 - 1)]:
         expected = run(*args, seed=int(seed), prune_threshold=1e-3, **options)
@@ -3041,9 +3054,13 @@ def test_posterior_draws(model):
     ]
     counts = np.zeros_like(F)
     for seed in range(2000):
-        sample = sampler.run(h, rho, mu, seed=seed)
-        assert isinstance(sample, tsls.SampledPath)
-        assert sample.log_likelihood == pytest.approx(np.log(c).sum())
+        sample, log_likelihood = sampler.run(h, rho, mu, seed=seed)
+        assert isinstance(sample, tsls.Path)
+        assert sample.left_min is None
+        assert sample.left_max is None
+        assert sample.stats is None
+        assert not hasattr(sample, "log_likelihood")
+        assert log_likelihood == pytest.approx(np.log(c).sum())
         path = path_by_site(ts, sample.left, sample.right, sample.parent)
         expected = np.empty_like(path)
         v = int(reference.draw_uniform(seed, len(h) - 1, 3) >= F[-1, 0])
@@ -3094,9 +3111,9 @@ def test_posterior_windows_and_leavers(example, model):
             for t in range(1, end - start)
         ]
         for seed in range(350):
-            result = sampler.run(h, rho, mu, start, end, seed=seed)
+            result, log_likelihood = sampler.run(h, rho, mu, start, end, seed=seed)
             assert (result.start, result.end) == (start, end)
-            assert result.log_likelihood == pytest.approx(np.log(c).sum(), abs=1e-12)
+            assert log_likelihood == pytest.approx(np.log(c).sum(), abs=1e-12)
             path = path_by_site(ts, result.left, result.right, result.parent, start, end)
             idx = np.arange(start, end)
             assert np.all(present[idx, path])
@@ -3116,7 +3133,7 @@ def test_posterior_windows_and_leavers(example, model):
                         reference.draw_uniform(seed, j, 5) < p_left
                     )
             if seed == 0:
-                repeat = sampler.run(h, rho, mu, start, end, seed=0)
+                repeat = sampler.run(h, rho, mu, start, end, seed=0).path
                 np.testing.assert_array_equal(repeat.left, result.left)
                 np.testing.assert_array_equal(repeat.parent, result.parent)
         np.testing.assert_allclose(counts / 350, F * B, atol=0.08)
@@ -3148,7 +3165,7 @@ def test_posterior_whole_path_distribution(model):
     counts = np.zeros_like(weights, dtype=int)
     positions = ts.sites_position
     for seed in range(draws):
-        sample = sampler.run(h, rho, mu, seed=seed)
+        sample = sampler.run(h, rho, mu, seed=seed).path
         segment = np.searchsorted(sample.left[::-1], positions, side="right") - 1
         counts[tuple(sample.parent[::-1][segment])] += 1
 
@@ -3168,7 +3185,7 @@ def test_posterior_group_mass(model):
     # Three of the four nodes form one connected group with the root.
     ts = leaves_ts([[0], [0], [1]])
     sampler = tsls.PathSampler(tsls.Index(ts), model=model)
-    parents = [sampler.run([0], 0, 0.25, seed=i).parent[0] for i in range(1500)]
+    parents = [sampler.run([0], 0, 0.25, seed=i).path.parent[0] for i in range(1500)]
     np.testing.assert_allclose(
         np.bincount(parents) / 1500, [0.3, 0.3, 0.3, 0.1], atol=0.025
     )
@@ -3178,7 +3195,7 @@ def test_posterior_zero_recombination():
     ts = leaves_ts([[1] * 6])
     sampler = tsls.PathSampler(tsls.Index(ts))
     for seed in range(100):
-        path = sampler.run([1] * 6, 0, 1e-15, seed=seed)
+        path = sampler.run([1] * 6, 0, 1e-15, seed=seed).path
         assert list(path.parent) == [1]
 
 
@@ -3189,7 +3206,7 @@ def test_posterior_impossible_emissions():
         tsls.MatchImpossible, match="No copying path has positive weight"
     ):
         sampler.run([0, 1], 0, 0, seed=42)
-    np.testing.assert_array_equal(sampler.run([1, 1], 0, 0, seed=42).parent, [1])
+    np.testing.assert_array_equal(sampler.run([1, 1], 0, 0, seed=42).path.parent, [1])
 
 
 @pytest.mark.parametrize("model", reference.MODELS)
@@ -3202,7 +3219,7 @@ def test_posterior_forced_switch_at_zero_rate(model):
     # full query. It must recombine back onto itself across the gap.
     if model == "conserving":
         for seed in range(10):
-            result = sampler.run(h, 0, 0, seed=seed)
+            result = sampler.run(h, 0, 0, seed=seed).path
             np.testing.assert_array_equal(result.parent, [3, 3])
             np.testing.assert_array_equal(result.left, [9, 0])
             np.testing.assert_array_equal(result.matched_haplotype, h)
@@ -3219,10 +3236,8 @@ def test_posterior_recovers_tiny_prefix():
     h = [0] * (m // 2) + [1] * (m // 2)
     counts = np.zeros(2, dtype=int)
     for seed in range(500):
-        sample = sampler.run(h, 0, mu, seed=seed)
-        assert sample.log_likelihood == pytest.approx(
-            m / 2 * (np.log(mu) + np.log1p(-mu))
-        )
+        sample, log_likelihood = sampler.run(h, 0, mu, seed=seed)
+        assert log_likelihood == pytest.approx(m / 2 * (np.log(mu) + np.log1p(-mu)))
         (node,) = sample.parent
         counts[node] += 1
     np.testing.assert_allclose(counts / 500, [0.5, 0.5], atol=0.06)
@@ -3233,9 +3248,9 @@ def test_posterior_subnormal_recombination():
     # rho/2 rounds to zero in probability space.
     sampler = tsls.PathSampler(tsls.Index(leaves_ts([[1, 1]])))
     rho = np.nextafter(0.0, 1.0)
-    sample = sampler.run([0, 1], rho, 0, seed=42)
+    sample, log_likelihood = sampler.run([0, 1], rho, 0, seed=42)
     np.testing.assert_array_equal(sample.parent, [1, 0])
-    assert sample.log_likelihood == pytest.approx(np.log(rho) - 2 * np.log(2))
+    assert log_likelihood == pytest.approx(np.log(rho) - 2 * np.log(2))
 
 
 def assert_compressed_matrices_equal(matrix1, matrix2):
@@ -3268,9 +3283,8 @@ class TestFunctions:
         ts, h, rho, mu = self.example()
         viterbi = tsls.Viterbi(tsls.Index(ts), model=model)
         match = tsls.viterbi(ts, h, rho, mu, model=model)
-        assert isinstance(match, tsls.ViterbiPath)
+        assert isinstance(match, tsls.Path)
         assert (match.start, match.end) == (0, ts.num_sites)
-        assert match.matrix is None
         assert_matches_equal(match, viterbi.run(h, rho, mu))
         match = tsls.viterbi(ts, h, 0.05, 0.01, 2, ts.num_sites - 1, model=model)
         assert (match.start, match.end) == (2, ts.num_sites - 1)
@@ -3301,11 +3315,12 @@ class TestFunctions:
             {"seed": 3},
             {"prune_threshold": 0.01},
         ]:
-            match = tsls.viterbi_matrix(ts, h, rho, mu, model=model, **kwargs)
+            match, matrix = tsls.viterbi_matrix(ts, h, rho, mu, model=model, **kwargs)
             expected = viterbi.run_matrix(h, rho, mu, **kwargs)
-            assert_matches_equal(match, expected)
-            assert isinstance(match.matrix, tsls.CompressedMatrix)
-            assert_compressed_matrices_equal(match.matrix, expected.matrix)
+            assert_matches_equal(match, expected.path)
+            assert isinstance(match, tsls.Path)
+            assert isinstance(matrix, tsls.CompressedMatrix)
+            assert_compressed_matrices_equal(matrix, expected.matrix)
 
     @pytest.mark.parametrize("model", MODELS)
     def test_sample_path(self, model):
@@ -3313,17 +3328,22 @@ class TestFunctions:
         sampler = tsls.PathSampler(tsls.Index(ts), model=model)
         for seed in range(5):
             for site_range in [(), (1, 6)]:
-                path = tsls.sample_path(
+                result = tsls.sample_path(
                     ts, h, rho, mu, *site_range, seed=seed, model=model
                 )
+                assert result._fields == ("path", "log_likelihood")
+                path, log_likelihood = result
                 expected = sampler.run(h, rho, mu, *site_range, seed=seed)
-                assert isinstance(path, tsls.SampledPath)
+                assert isinstance(path, tsls.Path)
                 for attr in ["left", "right", "parent", "matched_haplotype"]:
                     np.testing.assert_array_equal(
-                        getattr(path, attr), getattr(expected, attr)
+                        getattr(path, attr), getattr(expected.path, attr)
                     )
-                assert (path.start, path.end) == (expected.start, expected.end)
-                assert path.log_likelihood == expected.log_likelihood
+                assert (path.start, path.end) == (
+                    expected.path.start,
+                    expected.path.end,
+                )
+                assert log_likelihood == expected.log_likelihood
 
     def test_sample_path_needs_seed(self):
         ts, h, rho, mu = self.example()

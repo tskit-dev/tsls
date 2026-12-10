@@ -262,7 +262,7 @@ class TestPruneThreshold:
                 k, mu, A_NUM, num_switches=s, recombination=rho, num_nodes=n
             )
             path, match, result = self.run(ts, h, rho, mu, t, sparse_min_sites)
-            num_sparse_sites += result.num_sparse_sites
+            num_sparse_sites += result.stats.num_sparse_sites
             np.testing.assert_array_equal(match, A[np.arange(m), path])
             value = reference.path_log_likelihood(*args, path)
             assert value == pytest.approx(optimum, rel=1e-9)

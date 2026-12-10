@@ -96,7 +96,7 @@ for left, right, parent in zip(match.left, match.right, match.parent):
     print(f"[{left:.0f}, {right:.0f}) is copied from node {parent}")
 ```
 
-The result is a {class}`tsls.ViterbiPath`. Its segments are listed **from
+The result is a {class}`tsls.Path`. Its segments are listed **from
 right to left** along the sequence. There are two segments, as we expect,
 but two things differ from how we made the haplotype.
 
@@ -290,8 +290,10 @@ Use a {class}`tsls.PathSampler` to draw a copying path in proportion to its
 weight for the observed haplotype. Supply a seed to reproduce the draw.
 
 ```{code-cell}
-draw = tsls.PathSampler(index).run(haplotypes[0], 1e-3, 1e-3, seed=42)
-print(draw.parent[::-1], draw.log_likelihood)
+draw, log_likelihood = tsls.PathSampler(index).run(
+    haplotypes[0], 1e-3, 1e-3, seed=42
+)
+print(draw.parent[::-1], log_likelihood)
 ```
 
 The returned `log_likelihood` is the log of the sum of all path weights

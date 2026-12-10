@@ -830,9 +830,9 @@ class TestSmallRecombination:
             assert list(match.left) == [1, 0]
             assert match.parent[0] >= 32
             assert match.parent[1] < 32
-        match = viterbi.run_matrix(h, r, 0)
+        match, matrix = viterbi.run_matrix(h, r, 0)
         assert list(match.left) == [1, 0]
-        assert match.matrix.log_likelihood == pytest.approx(expected, rel=1e-12)
+        assert matrix.log_likelihood == pytest.approx(expected, rel=1e-12)
         fm = forward.run(h, r, 0)
         # Every path is as likely as that one: 32 nodes at each site
         assert fm.log_likelihood == pytest.approx(expected + 2 * np.log(32), rel=1e-12)
@@ -855,8 +855,8 @@ class TestSmallRecombination:
                 ts, viterbi, states, h, r, 0, sparse_min_sites=sparse_min_sites
             )
             assert list(match.parent) == [2, 1]
-        match = viterbi.run_matrix(h, r, 0)
-        assert match.matrix.log_likelihood == pytest.approx(
+        match, matrix = viterbi.run_matrix(h, r, 0)
+        assert matrix.log_likelihood == pytest.approx(
             np.log(1 / 3) + np.log(rho / 3), rel=1e-12
         )
 
@@ -943,17 +943,17 @@ class TestViterbiLikelihood:
         for model in ["tree_nodes", "conserving"]:
             viterbi = tsls.Viterbi(index, model=model)
             forward = tsls.Forward(index, model=model)
-            match = viterbi.run_matrix(h, rho, 0)
+            match, matrix = viterbi.run_matrix(h, rho, 0)
             assert list(match.parent) == [1]
             # The start is uniform over the two nodes in the tree
-            assert np.exp(match.matrix.log_likelihood) == pytest.approx(1 / 2)
+            assert np.exp(matrix.log_likelihood) == pytest.approx(1 / 2)
             fm = forward.run(h, rho, 0)
             assert np.exp(fm.log_likelihood) == pytest.approx(1 / 2)
         # In all_nodes it is uniform over the three nodes, and a
         # recombination onto the third is lost
         expected = (1 - rho + rho * 2 / 3) / 3
-        match = tsls.Viterbi(index).run_matrix(h, rho, 0)
-        assert np.exp(match.matrix.log_likelihood) == pytest.approx(expected)
+        match, matrix = tsls.Viterbi(index).run_matrix(h, rho, 0)
+        assert np.exp(matrix.log_likelihood) == pytest.approx(expected)
         fm = tsls.Forward(index).run(h, rho, 0)
         assert np.exp(fm.log_likelihood) == pytest.approx(expected)
 
@@ -972,23 +972,21 @@ class TestViterbiLikelihood:
                 args, forced = reference_arguments(states, model, h, rho, mu, start, end)
                 if not np.any(args[1][0]):
                     continue
-                match = viterbi.run_matrix(h, rho, mu, start, end)
+                match, matrix = viterbi.run_matrix(h, rho, mu, start, end)
                 _, c = reference.viterbi_matrix(*args, forced=forced)
                 np.testing.assert_allclose(
-                    match.matrix.normalisation_factor[start:end], c, rtol=1e-10
+                    matrix.normalisation_factor[start:end], c, rtol=1e-10
                 )
                 # Nothing is stored outside the window
-                np.testing.assert_array_equal(
-                    match.matrix.normalisation_factor[:start], 0
-                )
-                np.testing.assert_array_equal(match.matrix.normalisation_factor[end:], 0)
+                np.testing.assert_array_equal(matrix.normalisation_factor[:start], 0)
+                np.testing.assert_array_equal(matrix.normalisation_factor[end:], 0)
                 path = path_by_site(
                     ts, match.left, match.right, match.parent, start, end
                 )
                 value = reference.path_log_likelihood(*args, path, forced=forced)
                 assert value == pytest.approx(np.sum(np.log(c)), rel=1e-9)
                 # The likelihood of the matrix is that of the window
-                assert match.matrix.log_likelihood == pytest.approx(value, rel=1e-9)
+                assert matrix.log_likelihood == pytest.approx(value, rel=1e-9)
 
     @pytest.mark.parametrize("model", MODELS)
     def test_window_of_one_site(self, model):
@@ -999,11 +997,11 @@ class TestViterbiLikelihood:
         index = tsls.Index(ts, alleles=AC)
         viterbi = tsls.Viterbi(index, model=model)
         h = np.array([0, 1], dtype=np.int8)
-        match = viterbi.run_matrix(h, 0, 0, start=1, end=2)
+        match, matrix = viterbi.run_matrix(h, 0, 0, start=1, end=2)
         assert list(match.parent) == [1]
-        np.testing.assert_array_equal(match.matrix.normalisation_factor, [0, 0.5])
-        assert match.matrix.log_likelihood == pytest.approx(np.log(1 / 2))
-        nodes, values = match.matrix.get_site(0)
+        np.testing.assert_array_equal(matrix.normalisation_factor, [0, 0.5])
+        assert matrix.log_likelihood == pytest.approx(np.log(1 / 2))
+        nodes, values = matrix.get_site(0)
         assert len(nodes) == 0
         assert len(values) == 0
 

@@ -97,9 +97,9 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites, model):
                 "segments": len(left),
                 "path": digest.hexdigest()[:12],
                 "log_likelihood": log_likelihood,
-                "mean_values": round(match.mean_num_values, 1),
-                "traceback": round(match.mean_traceback_size, 1),
-                "delta": round(match.mean_delta_size, 2),
+                "mean_values": round(match.stats.mean_num_values, 1),
+                "traceback": round(match.stats.mean_traceback_size, 1),
+                "delta": round(match.stats.mean_delta_size, 2),
                 "memory_mib": round(viterbi.total_memory / 2**20, 1),
             }
             counts = getattr(viterbi, "step_counts", None)

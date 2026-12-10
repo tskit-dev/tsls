@@ -175,7 +175,7 @@ def make_matcher(ts, mu, rho, *, weight_by_n=True, index=None):
 def viterbi(am, ts, h):
     """
     Return the (path, match) tuple, where path[j] is the node copied at
-    site j and match is the tsls.ViterbiPath.
+    site j and match is the tsls.Path.
     """
     match = am.viterbi.run(h.astype(np.int8), am.recombination, am.mismatch)
     index = np.argsort(match.left)
@@ -679,7 +679,7 @@ def threading_replicate(
         "mean_distance": np.mean(distance[distance >= 0]),
         "median_time_error": np.median(time_error),
         "viterbi_time": viterbi_time,
-        "mean_traceback_size": match.mean_traceback_size,
+        "mean_traceback_size": match.stats.mean_traceback_size,
         "num_nodes": ts.num_nodes,
         "num_sites": m,
     }

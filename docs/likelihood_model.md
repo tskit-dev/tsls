@@ -130,7 +130,7 @@ $10^{-12}$, or by that fraction of the smaller of them if it is more than
 one. Weights that should be equal are products of different terms when
 the rates differ between the sites, and are then equal only up to
 rounding. This is the test behind `left_min` and `left_max` of a
-{class}`tsls.ViterbiPath`.
+{class}`tsls.Path`.
 
 Forward sums the path weights. Its log likelihood is the sum of the logs
 of its per-site normalisation factors. For a fully observed haplotype in

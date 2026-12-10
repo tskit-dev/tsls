@@ -112,7 +112,7 @@ class TestResults:
         for item, match in zip(work, matches):
             _, expected = run_viterbi(tsls.Viterbi(index), item)
             assert_matches_equal(match, expected)
-            assert match.mean_traceback_size == expected.mean_traceback_size
+            assert match.stats.mean_traceback_size == expected.stats.mean_traceback_size
 
     def test_viterbi_matrix(self, num_threads):
         ts = two_tree_ts()
@@ -127,7 +127,7 @@ class TestResults:
             matches = run_all(manager, run_match, work)
         for item, match in zip(work, matches):
             _, expected = run_match(tsls.Viterbi(index), item)
-            assert_matches_equal(match, expected)
+            assert_matches_equal(match.path, expected.path)
             x, y = match.matrix, expected.matrix
             for attr in ["normalisation_factor", "offsets", "nodes", "values", "flags"]:
                 np.testing.assert_array_equal(getattr(x, attr), getattr(y, attr))
@@ -412,7 +412,9 @@ class TestMemoryLimit:
             assert viterbi.total_memory == grown
             viterbi._release_memory()
             assert viterbi.total_memory == baseline
-            assert match.mean_traceback_size == expected[0].mean_traceback_size
+            assert (
+                match.stats.mean_traceback_size == expected[0].stats.mean_traceback_size
+            )
 
     @pytest.mark.parametrize("memory_limit", [None, 2**40])
     def test_memory_is_kept_under_limit(self, large_example, memory_limit):

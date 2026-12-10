@@ -308,13 +308,13 @@ class TestMatcher:
             h[flip] = 1 - h[flip]
             r = np.full(m, rho)
             mu = np.full(m, 0.05)
-            match = viterbi.run_matrix(h, r, mu)
+            match, matrix = viterbi.run_matrix(h, r, mu)
             arguments = dict(rho=r, mu=mu, n=n, num_alleles=np.full(m, 2))
             path = (h, match.matched_haplotype, match.left[::-1], ts.sites_position)
             value = matcher.model_path_log_likelihood(
                 *path, 0, m, **arguments, parent=match.parent[::-1], spans=spans
             )
-            expected = match.matrix.log_likelihood - np.log(start_weight)
+            expected = matrix.log_likelihood - np.log(start_weight)
             assert value == pytest.approx(expected, rel=1e-9, abs=1e-9)
             if model == "conserving":
                 unforced = matcher.model_path_log_likelihood(*path, 0, m, **arguments)

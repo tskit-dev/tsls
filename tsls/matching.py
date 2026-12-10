@@ -2,7 +2,9 @@
 The Li and Stephens HMM on a tree sequence.
 """
 
+import collections
 import concurrent.futures
+import dataclasses
 import itertools
 import logging
 import queue
@@ -209,8 +211,8 @@ class CompressedMatrix:
     """
     The values computed by the Viterbi, forward or backward algorithm:
     :meth:`tsls.Forward.run` and :meth:`tsls.Backward.run`
-    return one, and :meth:`tsls.Viterbi.run_matrix` returns one as the
-    ``matrix`` of its :class:`tsls.ViterbiPath`. At each site it stores a
+    return one, and :meth:`tsls.Viterbi.run_matrix` returns one with the
+    :class:`tsls.Path`. At each site it stores a
     list of (node, value) pairs, and the value of a node in the tree is the
     value of its nearest ancestor (including itself) in this list.
 
@@ -311,57 +313,81 @@ class CompressedMatrix:
         return D
 
 
-# The statistics of a Viterbi run, in the order that _tsls.Viterbi returns
-# them, which are attributes of the ViterbiPath.
-_VITERBI_STATISTICS = [
-    "mean_traceback_size",
-    "mean_num_values",
-    "max_num_values",
-    "mean_num_updated",
-    "mean_delta_size",
-    "num_sparse_sites",
-]
-
-
-class ViterbiPath:
+@dataclasses.dataclass(frozen=True)
+class ViterbiStats:
     """
-    The result of the Viterbi algorithm on a haplotype, as
-    :meth:`tsls.Viterbi.run` and :meth:`tsls.Viterbi.run_matrix` return it:
-    the copying path, the haplotype it gives, and statistics of the run.
+    Statistics of a run of the Viterbi algorithm, which are the ``stats``
+    of the :class:`tsls.Path` that it returns. They describe the work of
+    the run, and can change between versions of tsls.
+
+    A node is listed at a site if it has a value of its own there: the
+    other nodes have the value of their nearest listed ancestor. The means
+    other than ``mean_traceback_size`` are over the sites of the run.
+    """
+
+    mean_traceback_size: float
+    """
+    The number of nodes that the traceback stores at a site, averaged over
+    all the sites of the tree sequence.
+    """
+    mean_num_values: float
+    """The mean number of nodes listed after a site."""
+    max_num_values: int
+    """The largest number of nodes listed after a site."""
+    mean_num_updated: float
+    """The mean number of nodes whose values are computed at a site."""
+    mean_delta_size: float
+    """
+    The mean number of changes to the listed nodes that a site records
+    for the traceback.
+    """
+    num_sparse_sites: int
+    """
+    The number of sites that were processed sparsely (see
+    ``sparse_min_sites`` of :meth:`tsls.Viterbi.run`).
+    """
+
+
+class Path:
+    """
+    A copying path for a haplotype through the nodes of a tree sequence,
+    and the haplotype it gives: the most likely path, from the Viterbi
+    algorithm (:meth:`tsls.Viterbi.run`, :func:`tsls.viterbi`), or a path
+    drawn from the posterior distribution (:meth:`tsls.PathSampler.run`,
+    :func:`tsls.sample_path`).
 
     The path covers ``[x, y)``, where x is the position of site ``start``
     (0 if ``start`` is 0) and y is the position of site ``end`` (the
     sequence length if ``end`` is the number of sites). Each breakpoint is
     the position of the first site copied from the next segment.
 
-    A breakpoint can often be moved without changing the likelihood of the
-    path, as when the nodes either side of it have the same alleles at the
-    sites around it. The path has one of the equally likely breakpoints, and
-    ``left_min`` and ``left_max`` give the range of them: the breakpoint
-    at ``left`` can be at the position of any site in
+    A breakpoint of a Viterbi path can often be moved without changing the
+    likelihood of the path, as when the nodes either side of it have the
+    same alleles at the sites around it. The path has one of the equally
+    likely breakpoints, and ``left_min`` and ``left_max`` give the range of
+    them: the breakpoint at ``left`` can be at the position of any site in
     ``[left_min, left_max]``, with the rest of the path as it is. The range
     stops at the first site on each side at which moving the breakpoint
     would change the likelihood. At a site where the haplotype is missing,
     it never does. Likelihoods that differ by no more than rounding count
     as the same (see :ref:`sec_likelihood_model`).
 
-    The attributes of a ViterbiPath are:
+    The attributes of a Path are:
 
     - ``left``, ``right``, ``parent``: arrays with one value for each
       segment of the path, **from right to left** along the sequence:
       ``parent`` is copied over ``[left, right)``.
-    - ``left_min``, ``left_max``: arrays with one value for each segment,
-      the first and last positions that the breakpoint at ``left`` can
-      have. Both are ``left`` for the last segment listed, whose left
-      end is the start of the path.
     - ``matched_haplotype``: the haplotype of the path, with
       :data:`tsls.MISSING_DATA` at the sites outside ``[start, end)``.
     - ``start``, ``end``: the sites matched, ``[start, end)``.
-    - ``matrix``: from :meth:`tsls.Viterbi.run_matrix`, the
-      :class:`tsls.CompressedMatrix` of the values stored in the traceback.
-      Otherwise None.
-    - ``mean_traceback_size``: the number of nodes with a value of their
-      own at a site, averaged over all the sites of the tree sequence.
+    - ``left_min``, ``left_max``: for a Viterbi path, arrays with one value
+      for each segment, the first and last positions that the breakpoint
+      at ``left`` can have. Both are ``left`` for the last segment listed,
+      whose left end is the start of the path. They are None for a path
+      drawn from the posterior, whose breakpoints are drawn among their
+      positions in proportion to probability.
+    - ``stats``: for a Viterbi path, the :class:`tsls.ViterbiStats` of the
+      run. Otherwise None.
     """
 
     def __init__(
@@ -369,61 +395,30 @@ class ViterbiPath:
         left,
         right,
         parent,
-        left_min,
-        left_max,
         matched_haplotype,
         start,
         end,
         *,
-        matrix=None,
-        mean_traceback_size=None,
-        mean_num_values=None,
-        max_num_values=None,
-        mean_num_updated=None,
-        mean_delta_size=None,
-        num_sparse_sites=None,
+        left_min=None,
+        left_max=None,
+        stats=None,
     ):
         self.left = left
         self.right = right
         self.parent = parent
+        self.matched_haplotype = matched_haplotype
+        self.start = start
+        self.end = end
         self.left_min = left_min
         self.left_max = left_max
-        self.matched_haplotype = matched_haplotype
-        self.start = start
-        self.end = end
-        self.matrix = matrix
-        self.mean_traceback_size = mean_traceback_size
-        self.mean_num_values = mean_num_values
-        self.max_num_values = max_num_values
-        self.mean_num_updated = mean_num_updated
-        self.mean_delta_size = mean_delta_size
-        self.num_sparse_sites = num_sparse_sites
+        self.stats = stats
 
 
-class SampledPath:
-    """
-    A copying path drawn by :meth:`tsls.PathSampler.run`. The arrays
-    ``left``, ``right`` and ``parent`` list its segments from right to left.
-    A segment copies its parent over ``[left, right)``, with the same
-    coordinate convention as :class:`tsls.ViterbiPath`.
-    ``matched_haplotype`` gives the alleles of those parents, with
-    :data:`tsls.MISSING_DATA` outside the site window ``[start, end)``.
-    ``log_likelihood`` is the log of the sum of the copying-path weights
-    over that window. Sampling computes it in log space. For the same
-    sites it can differ from :meth:`tsls.Forward.run` when that
-    method floors zero or very small forward values.
-    """
-
-    def __init__(
-        self, left, right, parent, matched_haplotype, start, end, log_likelihood
-    ):
-        self.left = left
-        self.right = right
-        self.parent = parent
-        self.matched_haplotype = matched_haplotype
-        self.start = start
-        self.end = end
-        self.log_likelihood = log_likelihood
+# What Viterbi.run_matrix and PathSampler.run return
+PathAndMatrix = collections.namedtuple("PathAndMatrix", ["path", "matrix"])
+PathAndLogLikelihood = collections.namedtuple(
+    "PathAndLogLikelihood", ["path", "log_likelihood"]
+)
 
 
 # The likelihood models, and what the library calls them
@@ -520,27 +515,22 @@ class Viterbi(_tsls.Viterbi):
             index, model=_model_code(model), extended_checks=extended_checks
         )
 
-    def _viterbi_path(self, result, start, end):
+    def _path(self, result, start, end):
         """
-        Return the ViterbiPath for the result of a run on the sites
-        [start, end).
+        Return the Path for the result of a run on the sites [start, end).
         """
         path_len, left, right, parent, matched, left_min, left_max = result[:7]
-        statistics = dict(zip(_VITERBI_STATISTICS, result[7]))
-        matrix = None
-        if len(result) > 8:
-            matrix = CompressedMatrix(self.index.ts, *result[8])
-        return ViterbiPath(
+        return Path(
             left[:path_len],
             right[:path_len],
             parent[:path_len],
-            left_min[:path_len],
-            left_max[:path_len],
             matched,
             start,
             end,
-            matrix=matrix,
-            **statistics,
+            left_min=left_min[:path_len],
+            left_max=left_max[:path_len],
+            # In the order that _tsls.Viterbi returns them
+            stats=ViterbiStats(*result[7]),
         )
 
     def run(
@@ -561,7 +551,7 @@ class Viterbi(_tsls.Viterbi):
         gives. Among equally likely paths, which one is returned is not
         specified, and can change between versions of tsls. The paths that
         differ only in where a breakpoint is are described by the
-        ``left_min`` and ``left_max`` of the :class:`tsls.ViterbiPath`.
+        ``left_min`` and ``left_max`` of the :class:`tsls.Path`.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
@@ -588,7 +578,8 @@ class Viterbi(_tsls.Viterbi):
             haplotypes, use a separate seed for each. Changing the method,
             ``sparse_min_sites``, or ``prune_threshold`` can change the path for
             the same seed. See :ref:`sec_viterbi_ties`.
-        :return: The :class:`tsls.ViterbiPath`.
+        :return: The :class:`tsls.Path`, with its ``left_min``,
+            ``left_max`` and ``stats``.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
         if end is None:
@@ -606,7 +597,7 @@ class Viterbi(_tsls.Viterbi):
             end,
             **options,
         )
-        return self._viterbi_path(result, start, end)
+        return self._path(result, start, end)
 
     def run_matrix(
         self,
@@ -632,9 +623,9 @@ class Viterbi(_tsls.Viterbi):
             number of sites.
         :param float prune_threshold: As for :meth:`run`.
         :param int seed: As for :meth:`run`.
-        :return: The :class:`tsls.ViterbiPath`, whose ``matrix`` is the
-            :class:`tsls.CompressedMatrix` of the values stored in the
-            traceback.
+        :return: A named tuple ``(path, matrix)``: the :class:`tsls.Path`
+            that :meth:`run` returns, and the :class:`tsls.CompressedMatrix`
+            of the values stored in the traceback.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
         if end is None:
@@ -650,7 +641,8 @@ class Viterbi(_tsls.Viterbi):
             end,
             **options,
         )
-        return self._viterbi_path(result, start, end)
+        matrix = CompressedMatrix(self.index.ts, *result[8])
+        return PathAndMatrix(self._path(result, start, end), matrix)
 
 
 class PathSampler(_tsls.PathSampler):
@@ -696,7 +688,13 @@ class PathSampler(_tsls.PathSampler):
         :param int start: The first site to match.
         :param int end: One past the last site. The default is the number of sites.
         :param int seed: An unsigned 64-bit seed for reproducible draws.
-        :return: A :class:`tsls.SampledPath`.
+        :return: A named tuple ``(path, log_likelihood)``: the
+            :class:`tsls.Path`, and the log likelihood of the haplotype
+            over ``[start, end)``, which is the log of the sum of the
+            weights of all its copying paths, and not of this path alone.
+            Sampling computes it in log space, so for the same sites it can
+            differ from that of :meth:`tsls.Forward.run` when that method
+            floors zero or very small forward values.
         :raises tsls.MatchImpossible: If the haplotype has zero likelihood.
         """
         m = self.index.ts.num_sites
@@ -710,7 +708,8 @@ class PathSampler(_tsls.PathSampler):
             end,
             seed=seed,
         )
-        return SampledPath(left[:k], right[:k], parent[:k], matched, start, end, ll)
+        path = Path(left[:k], right[:k], parent[:k], matched, start, end)
+        return PathAndLogLikelihood(path, ll)
 
 
 class Forward(_tsls.Forward):
@@ -931,7 +930,8 @@ def viterbi(
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
     :param float prune_threshold: As for :meth:`tsls.Viterbi.run`.
     :param int seed: As for :meth:`tsls.Viterbi.run`.
-    :return: The :class:`tsls.ViterbiPath`.
+    :return: The :class:`tsls.Path`, with its ``left_min``, ``left_max``
+        and ``stats``.
     :raises tsls.MatchImpossible: If no path has a likelihood above zero.
     """
     return Viterbi(Index(ts), model=model).run(
@@ -966,7 +966,8 @@ def viterbi_matrix(
     one run: see :func:`tsls.viterbi` and :meth:`tsls.Viterbi.run_matrix`.
     The arguments are those of :func:`tsls.viterbi`.
 
-    :return: The :class:`tsls.ViterbiPath`, whose ``matrix`` is the
+    :return: A named tuple ``(path, matrix)``: the :class:`tsls.Path`
+        that :func:`tsls.viterbi` returns, and the
         :class:`tsls.CompressedMatrix` of the values stored in the
         traceback.
     :raises tsls.MatchImpossible: If no path has a likelihood above zero.
@@ -1001,7 +1002,9 @@ def sample_path(
     :param int end: One past the last site. The default is the number of sites.
     :param int seed: An unsigned 64-bit seed for reproducible draws.
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
-    :return: A :class:`tsls.SampledPath`.
+    :return: A named tuple ``(path, log_likelihood)``: the
+        :class:`tsls.Path`, and the log likelihood of the haplotype over
+        ``[start, end)``, as for :meth:`tsls.PathSampler.run`.
     :raises tsls.MatchImpossible: If the haplotype has zero likelihood.
     """
     return PathSampler(Index(ts), model=model).run(

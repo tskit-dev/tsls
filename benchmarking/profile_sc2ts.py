@@ -83,10 +83,10 @@ def main(
                 "segments": len(left),
                 "path": digest.hexdigest()[:12],
                 "log_likelihood": log_likelihood,
-                "sparse_sites": match.num_sparse_sites,
-                "mean_values": round(match.mean_num_values, 1),
-                "updated": round(match.mean_num_updated, 1),
-                "delta": round(match.mean_delta_size, 2),
+                "sparse_sites": match.stats.num_sparse_sites,
+                "mean_values": round(match.stats.mean_num_values, 1),
+                "updated": round(match.stats.mean_num_updated, 1),
+                "delta": round(match.stats.mean_delta_size, 2),
                 "memory_mib": round(viterbi.total_memory / 2**20, 1),
             }
             print(json.dumps(row), flush=True)

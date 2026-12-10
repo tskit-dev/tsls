@@ -257,7 +257,7 @@ class Matcher:
     def viterbi(self, viterbi, h, start=0, end=None, sparse_min_sites=None):
         """
         Run the specified tsls.Viterbi with the parameters of the model,
-        and return the tsls.ViterbiPath.
+        and return the tsls.Path.
         """
         return viterbi.run(
             h,
@@ -279,9 +279,9 @@ class Matcher:
         match = self.viterbi(viterbi, h.astype(np.int8), start, end)
         stats = {
             "total_memory": viterbi.total_memory,
-            "mean_traceback_size": match.mean_traceback_size,
-            "mean_num_values": match.mean_num_values,
-            "num_sparse_sites": match.num_sparse_sites,
+            "mean_traceback_size": match.stats.mean_traceback_size,
+            "mean_num_values": match.stats.mean_num_values,
+            "num_sparse_sites": match.stats.num_sparse_sites,
         }
         return (
             match.left[::-1].copy(),
