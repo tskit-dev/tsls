@@ -27,18 +27,6 @@ typedef struct {
     tsls_index_t *index;
 } Index;
 
-typedef struct {
-    PyObject_HEAD
-    tsls_viterbi_t *hmm;
-    /* The other algorithms, which are made when they are first run */
-    tsls_forward_t *forward;
-    tsls_backward_t *backward;
-    tsls_sampler_t *sampler;
-    int model;
-    int flags;
-    Index *index;
-} Hmm;
-
 static void
 handle_library_error(int err)
 {
@@ -67,8 +55,8 @@ handle_library_error(int err)
 
 /* The read-only data the HMM needs from a tree sequence: a tsk_treeseq_t
  * built from the dictionary encoding of its tables, and its tsls_index_t
- * for the specified alleles. It can be shared between HMMs (including in
- * different threads). */
+ * for the specified alleles. It can be shared between the objects that run
+ * the algorithms (including in different threads). */
 
 static int
 Index_check_state(Index *self)
@@ -296,742 +284,6 @@ static PyTypeObject IndexType = {
 };
 
 /*===================================================================
- * Hmm
- *===================================================================
- */
-
-static int
-Hmm_check_state(Hmm *self)
-{
-    int ret = 0;
-    if (self->hmm == NULL) {
-        PyErr_SetString(PyExc_SystemError, "Hmm not initialised");
-        ret = -1;
-    }
-    return ret;
-}
-
-/* Make the specified algorithm of the Hmm if it has not been run before.
- * Returns -1 with an exception set if it cannot be made. */
-#define DEFINE_HMM_GET(name)                                                            \
-    static int Hmm_get_##name(Hmm *self)                                                \
-    {                                                                                   \
-        int err;                                                                        \
-                                                                                        \
-        if (self->name != NULL) {                                                       \
-            return 0;                                                                   \
-        }                                                                               \
-        self->name = PyMem_Calloc(1, sizeof(*self->name));                              \
-        if (self->name == NULL) {                                                       \
-            PyErr_NoMemory();                                                           \
-            return -1;                                                                  \
-        }                                                                               \
-        err = tsls_##name##_alloc(                                                      \
-            self->name, self->index->index, self->model, self->flags);                  \
-        if (err != 0) {                                                                 \
-            handle_library_error(err);                                                  \
-            tsls_##name##_free(self->name);                                             \
-            PyMem_Free(self->name);                                                     \
-            self->name = NULL;                                                          \
-            return -1;                                                                  \
-        }                                                                               \
-        return 0;                                                                       \
-    }
-
-DEFINE_HMM_GET(forward)
-DEFINE_HMM_GET(backward)
-DEFINE_HMM_GET(sampler)
-
-static void
-Hmm_dealloc(Hmm *self)
-{
-    if (self->hmm != NULL) {
-        tsls_viterbi_free(self->hmm);
-        PyMem_Free(self->hmm);
-        self->hmm = NULL;
-    }
-    if (self->forward != NULL) {
-        tsls_forward_free(self->forward);
-        PyMem_Free(self->forward);
-        self->forward = NULL;
-    }
-    if (self->backward != NULL) {
-        tsls_backward_free(self->backward);
-        PyMem_Free(self->backward);
-        self->backward = NULL;
-    }
-    if (self->sampler != NULL) {
-        tsls_sampler_free(self->sampler);
-        PyMem_Free(self->sampler);
-        self->sampler = NULL;
-    }
-    Py_XDECREF(self->index);
-    Py_TYPE(self)->tp_free((PyObject *) self);
-}
-
-static int
-Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
-{
-    int ret = -1;
-    int err;
-    int extended_checks = 0;
-    int model = TSLS_MODEL_ALL_NODES;
-    static char *kwlist[] = { "index", "extended_checks", "model", NULL };
-    Index *index = NULL;
-    int flags = 0;
-
-    self->hmm = NULL;
-    self->index = NULL;
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "O!|ii", kwlist, &IndexType, &index, &extended_checks, &model)) {
-        goto out;
-    }
-    self->index = index;
-    Py_INCREF(self->index);
-    if (Index_check_state(self->index) != 0) {
-        goto out;
-    }
-
-    self->hmm = PyMem_Calloc(1, sizeof(tsls_viterbi_t));
-    if (self->hmm == NULL) {
-        PyErr_NoMemory();
-        goto out;
-    }
-    if (extended_checks) {
-        flags |= TSLS_EXTENDED_CHECKS;
-    }
-    self->model = model;
-    self->flags = flags;
-    err = tsls_viterbi_alloc(self->hmm, self->index->index, model, flags);
-    if (err != 0) {
-        handle_library_error(err);
-        /* The Hmm is left uninitialised, so that it cannot be run */
-        tsls_viterbi_free(self->hmm);
-        PyMem_Free(self->hmm);
-        self->hmm = NULL;
-        goto out;
-    }
-    ret = 0;
-out:
-    return ret;
-}
-
-/* Return a new reference to the specified rate as an array of doubles with a
- * value for each site, or NULL with an exception set. */
-static PyArrayObject *
-parse_rate(PyObject *rate, const char *name, size_t num_sites)
-{
-    PyArrayObject *ret = NULL;
-    PyArrayObject *array = NULL;
-
-    array
-        = (PyArrayObject *) PyArray_FROMANY(rate, NPY_FLOAT64, 1, 1, NPY_ARRAY_IN_ARRAY);
-    if (array == NULL) {
-        goto out;
-    }
-    if (PyArray_DIM(array, 0) != (npy_intp) num_sites) {
-        PyErr_Format(PyExc_ValueError, "Size of %s array must be num_sites", name);
-        goto out;
-    }
-    ret = array;
-    array = NULL;
-out:
-    Py_XDECREF(array);
-    return ret;
-}
-
-/* Return a new reference to the specified haplotype as an array with a value
- * for each site, or NULL with an exception set. */
-static PyArrayObject *
-parse_haplotype(PyObject *haplotype, size_t num_sites)
-{
-    PyArrayObject *ret = NULL;
-    PyArrayObject *array = NULL;
-
-    array = (PyArrayObject *) PyArray_FROMANY(
-        haplotype, NPY_INT8, 1, 1, NPY_ARRAY_IN_ARRAY);
-    if (array == NULL) {
-        goto out;
-    }
-    if (PyArray_DIM(array, 0) != (npy_intp) num_sites) {
-        PyErr_SetString(PyExc_ValueError, "Incorrect size for input haplotype.");
-        goto out;
-    }
-    ret = array;
-    array = NULL;
-out:
-    Py_XDECREF(array);
-    return ret;
-}
-
-/* Return the compressed matrix as a tuple of flat arrays
- * (normalisation_factor, offsets, nodes, values[, flags]), where the values
- * at site j are values[offsets[j]: offsets[j + 1]] and similarly for nodes
- * and flags. */
-static PyObject *
-compressed_matrix_to_tuple(const tsls_compressed_matrix_t *cm, bool with_flags)
-{
-    PyObject *ret = NULL;
-    PyArrayObject *norm = NULL;
-    PyArrayObject *offsets = NULL;
-    PyArrayObject *nodes = NULL;
-    PyArrayObject *values = NULL;
-    PyArrayObject *flags = NULL;
-    const size_t num_sites = cm->num_sites;
-    npy_intp dims[1];
-    uint64_t *offsets_data;
-    tsk_id_t *nodes_data;
-    double *values_data;
-    int8_t *flags_data = NULL;
-    size_t j, k, offset;
-
-    dims[0] = (npy_intp) num_sites;
-    norm = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-    dims[0] = (npy_intp) num_sites + 1;
-    offsets = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_UINT64);
-    dims[0] = (npy_intp) tsls_compressed_matrix_get_total_values(cm);
-    nodes = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT32);
-    values = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-    flags = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT8);
-    if (norm == NULL || offsets == NULL || nodes == NULL || values == NULL
-        || flags == NULL) {
-        goto out;
-    }
-    memcpy(PyArray_DATA(norm), cm->normalisation_factor, num_sites * sizeof(double));
-    offsets_data = PyArray_DATA(offsets);
-    nodes_data = PyArray_DATA(nodes);
-    values_data = PyArray_DATA(values);
-    flags_data = PyArray_DATA(flags);
-    offset = 0;
-    for (j = 0; j < num_sites; j++) {
-        offsets_data[j] = offset;
-        for (k = 0; k < cm->num_values[j]; k++) {
-            nodes_data[offset] = cm->nodes[j][k];
-            values_data[offset] = cm->values[j][k];
-            flags_data[offset] = cm->flags[j] == NULL ? -1 : cm->flags[j][k];
-            offset++;
-        }
-    }
-    offsets_data[num_sites] = offset;
-    if (with_flags) {
-        ret = Py_BuildValue("(NNNNN)", norm, offsets, nodes, values, flags);
-        flags = NULL;
-    } else {
-        ret = Py_BuildValue("(NNNN)", norm, offsets, nodes, values);
-    }
-    if (ret == NULL) {
-        goto out;
-    }
-    norm = NULL;
-    offsets = NULL;
-    nodes = NULL;
-    values = NULL;
-out:
-    Py_XDECREF(norm);
-    Py_XDECREF(offsets);
-    Py_XDECREF(nodes);
-    Py_XDECREF(values);
-    Py_XDECREF(flags);
-    return ret;
-}
-
-/* Run the forward (if forward_norm is NULL) or backward algorithm, and
- * return the compressed matrix as a tuple of flat arrays
- * (normalisation_factor, offsets, nodes, values), where the values at site
- * j are nodes[offsets[j]: offsets[j + 1]] and similarly for values. */
-static PyObject *
-Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombination,
-    PyObject *mismatch, PyObject *forward_norm)
-{
-    int err;
-    PyObject *ret = NULL;
-    PyArrayObject *haplotype_array = NULL;
-    PyArrayObject *recombination_array = NULL;
-    PyArrayObject *mismatch_array = NULL;
-    PyArrayObject *forward_norm_array = NULL;
-    const size_t num_sites = self->hmm->state.index->num_sites;
-    tsls_compressed_matrix_t cm;
-    bool cm_allocated = false;
-
-    haplotype_array = parse_haplotype(haplotype, self->hmm->state.index->num_sites);
-    if (haplotype_array == NULL) {
-        goto out;
-    }
-    recombination_array
-        = parse_rate(recombination, "recombination", self->hmm->state.index->num_sites);
-    if (recombination_array == NULL) {
-        goto out;
-    }
-    mismatch_array = parse_rate(mismatch, "mismatch", self->hmm->state.index->num_sites);
-    if (mismatch_array == NULL) {
-        goto out;
-    }
-    if (forward_norm != NULL) {
-        forward_norm_array = (PyArrayObject *) PyArray_FROMANY(
-            forward_norm, NPY_FLOAT64, 1, 1, NPY_ARRAY_IN_ARRAY);
-        if (forward_norm_array == NULL) {
-            goto out;
-        }
-        if (PyArray_DIM(forward_norm_array, 0) != (npy_intp) num_sites) {
-            PyErr_SetString(
-                PyExc_ValueError, "normalisation_factor must have length num_sites");
-            goto out;
-        }
-    }
-    if (forward_norm_array == NULL ? Hmm_get_forward(self) : Hmm_get_backward(self)) {
-        goto out;
-    }
-    err = tsls_compressed_matrix_alloc(
-        &cm, num_sites, 2 * (self->hmm->state.num_nodes + 1) * sizeof(double));
-    cm_allocated = true;
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-
-    Py_BEGIN_ALLOW_THREADS
-    if (forward_norm_array == NULL) {
-        err = tsls_forward_run(self->forward,
-            (tsls_allele_t *) PyArray_DATA(haplotype_array),
-            PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array), &cm);
-    } else {
-        err = tsls_backward_run(self->backward,
-            (tsls_allele_t *) PyArray_DATA(haplotype_array),
-            PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array),
-            (double *) PyArray_DATA(forward_norm_array), &cm);
-    }
-    Py_END_ALLOW_THREADS
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-
-    ret = compressed_matrix_to_tuple(&cm, false);
-out:
-    if (cm_allocated) {
-        tsls_compressed_matrix_free(&cm);
-    }
-    Py_XDECREF(haplotype_array);
-    Py_XDECREF(recombination_array);
-    Py_XDECREF(mismatch_array);
-    Py_XDECREF(forward_norm_array);
-    return ret;
-}
-
-enum path_method { VITERBI_PATH, VITERBI_MATRIX, SAMPLE_PATH };
-
-/* The three path methods share their inputs and the four path arrays. */
-static PyObject *
-Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
-{
-    int err;
-    const bool with_matrix = method == VITERBI_MATRIX;
-    double log_likelihood;
-    PyObject *ret = NULL;
-    PyObject *matrix = NULL;
-    static char *kwlist[] = { "haplotype", "recombination", "mismatch", "start", "end",
-        "prune_threshold", "sparse_min_sites", "seed", NULL };
-    static char *matrix_kwlist[] = { "haplotype", "recombination", "mismatch", "start",
-        "end", "prune_threshold", "seed", NULL };
-    static char *sample_kwlist[]
-        = { "haplotype", "recombination", "mismatch", "start", "end", "seed", NULL };
-    PyObject *seed = Py_None;
-    PyObject *seed_index;
-    PyObject *haplotype = NULL;
-    PyObject *recombination = NULL;
-    PyObject *mismatch = NULL;
-    PyArrayObject *haplotype_array = NULL;
-    PyArrayObject *recombination_array = NULL;
-    PyArrayObject *mismatch_array = NULL;
-    PyArrayObject *left = NULL;
-    PyArrayObject *right = NULL;
-    PyArrayObject *parent = NULL;
-    PyArrayObject *match = NULL;
-    PyArrayObject *left_min = NULL;
-    PyArrayObject *left_max = NULL;
-    tsls_compressed_matrix_t cm;
-    bool cm_allocated = false;
-    size_t num_edges;
-    int start, end;
-    int sparse_min_sites = TSLS_DEFAULT_SPARSE_MIN_SITES;
-    npy_intp dims[1];
-    size_t num_sites;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    tsls_viterbi_options_t options = { 0, false, 0 };
-    if (method == SAMPLE_PATH) {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|$O", sample_kwlist,
-                &haplotype, &recombination, &mismatch, &start, &end, &seed)) {
-            goto out;
-        }
-        if (seed == Py_None) {
-            PyErr_SetString(PyExc_TypeError, "sample_path requires an integer seed");
-            goto out;
-        }
-    } else if (with_matrix) {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d$O", matrix_kwlist,
-                &haplotype, &recombination, &mismatch, &start, &end,
-                &options.prune_threshold, &seed)) {
-            goto out;
-        }
-    } else {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di$O", kwlist, &haplotype,
-                &recombination, &mismatch, &start, &end, &options.prune_threshold,
-                &sparse_min_sites, &seed)) {
-            goto out;
-        }
-        /* Set for every run, so that it never carries over from the last */
-        err = tsls_viterbi_set_sparse_min_sites(self->hmm, sparse_min_sites);
-        if (err != 0) {
-            handle_library_error(err);
-            goto out;
-        }
-    }
-    if (seed != Py_None) {
-        seed_index = PyNumber_Index(seed);
-        if (seed_index == NULL) {
-            goto out;
-        }
-        options.seed = PyLong_AsUnsignedLongLong(seed_index);
-        Py_DECREF(seed_index);
-        if (PyErr_Occurred()) {
-            goto out;
-        }
-        options.sample_ties = method != SAMPLE_PATH;
-    }
-    num_sites = self->hmm->state.index->num_sites;
-    haplotype_array = parse_haplotype(haplotype, self->hmm->state.index->num_sites);
-    if (haplotype_array == NULL) {
-        goto out;
-    }
-    recombination_array
-        = parse_rate(recombination, "recombination", self->hmm->state.index->num_sites);
-    if (recombination_array == NULL) {
-        goto out;
-    }
-    mismatch_array = parse_rate(mismatch, "mismatch", self->hmm->state.index->num_sites);
-    if (mismatch_array == NULL) {
-        goto out;
-    }
-    if (method == SAMPLE_PATH && Hmm_get_sampler(self) != 0) {
-        goto out;
-    }
-    dims[0] = (npy_intp) num_sites;
-    left = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-    right = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-    parent = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT32);
-    match = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT8);
-    if (left == NULL || right == NULL || parent == NULL || match == NULL) {
-        goto out;
-    }
-    if (method != SAMPLE_PATH) {
-        left_min = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-        left_max = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
-        if (left_min == NULL || left_max == NULL) {
-            goto out;
-        }
-    }
-    /* Sites outside [start, end) aren't matched, and are missing data */
-    memset(PyArray_DATA(match), 0xff, (size_t) dims[0]);
-    if (with_matrix) {
-        err = tsls_compressed_matrix_alloc(
-            &cm, num_sites, 2 * (self->hmm->state.num_nodes + 1) * sizeof(double));
-        cm_allocated = true;
-        if (err != 0) {
-            handle_library_error(err);
-            goto out;
-        }
-    }
-    Py_BEGIN_ALLOW_THREADS
-    if (method == SAMPLE_PATH) {
-        err = tsls_sampler_run(self->sampler, PyArray_DATA(haplotype_array),
-            PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array),
-            options.seed, start, end, PyArray_DATA(match), &num_edges,
-            PyArray_DATA(left), PyArray_DATA(right), PyArray_DATA(parent),
-            &log_likelihood);
-    } else {
-        err = tsls_viterbi_run(self->hmm,
-            (tsls_allele_t *) PyArray_DATA(haplotype_array),
-            PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array), &options,
-            (tsk_id_t) start, (tsk_id_t) end, (tsls_allele_t *) PyArray_DATA(match),
-            &num_edges, PyArray_DATA(left), PyArray_DATA(right), PyArray_DATA(parent),
-            PyArray_DATA(left_min), PyArray_DATA(left_max), with_matrix ? &cm : NULL);
-    }
-    Py_END_ALLOW_THREADS
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-    if (with_matrix) {
-        matrix = compressed_matrix_to_tuple(&cm, true);
-        if (matrix == NULL) {
-            goto out;
-        }
-        ret = Py_BuildValue("(kOOOOOOO)", (unsigned long) num_edges, left, right, parent,
-            match, left_min, left_max, matrix);
-    } else if (method == SAMPLE_PATH) {
-        ret = Py_BuildValue("(kOOOOd)", (unsigned long) num_edges, left, right, parent,
-            match, log_likelihood);
-    } else {
-        ret = Py_BuildValue("(kOOOOOO)", (unsigned long) num_edges, left, right, parent,
-            match, left_min, left_max);
-    }
-out:
-    if (cm_allocated) {
-        tsls_compressed_matrix_free(&cm);
-    }
-    Py_XDECREF(haplotype_array);
-    Py_XDECREF(recombination_array);
-    Py_XDECREF(mismatch_array);
-    Py_XDECREF(left);
-    Py_XDECREF(right);
-    Py_XDECREF(parent);
-    Py_XDECREF(match);
-    Py_XDECREF(left_min);
-    Py_XDECREF(left_max);
-    Py_XDECREF(matrix);
-    return ret;
-}
-
-static PyObject *
-Hmm_viterbi(Hmm *self, PyObject *args, PyObject *kwds)
-{
-    return Hmm_run_path(self, args, kwds, VITERBI_PATH);
-}
-
-static PyObject *
-Hmm_viterbi_matrix(Hmm *self, PyObject *args, PyObject *kwds)
-{
-    return Hmm_run_path(self, args, kwds, VITERBI_MATRIX);
-}
-
-static PyObject *
-Hmm_sample_path(Hmm *self, PyObject *args, PyObject *kwds)
-{
-    return Hmm_run_path(self, args, kwds, SAMPLE_PATH);
-}
-
-static PyObject *
-Hmm_forward_matrix(Hmm *self, PyObject *args, PyObject *kwds)
-{
-    PyObject *ret = NULL;
-    static char *kwlist[] = { "haplotype", "recombination", "mismatch", NULL };
-    PyObject *haplotype = NULL;
-    PyObject *recombination = NULL;
-    PyObject *mismatch = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    if (!PyArg_ParseTupleAndKeywords(
-            args, kwds, "OOO", kwlist, &haplotype, &recombination, &mismatch)) {
-        goto out;
-    }
-    ret = Hmm_run_compressed_matrix(self, haplotype, recombination, mismatch, NULL);
-out:
-    return ret;
-}
-
-static PyObject *
-Hmm_backward_matrix(Hmm *self, PyObject *args, PyObject *kwds)
-{
-    PyObject *ret = NULL;
-    static char *kwlist[]
-        = { "haplotype", "recombination", "mismatch", "normalisation_factor", NULL };
-    PyObject *haplotype = NULL;
-    PyObject *recombination = NULL;
-    PyObject *mismatch = NULL;
-    PyObject *forward_norm = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOO", kwlist, &haplotype,
-            &recombination, &mismatch, &forward_norm)) {
-        goto out;
-    }
-    ret = Hmm_run_compressed_matrix(
-        self, haplotype, recombination, mismatch, forward_norm);
-out:
-    return ret;
-}
-
-/* The GIL is held, so that no other thread reads total_memory while the
- * traceback is freed. */
-static PyObject *
-Hmm_release_memory(Hmm *self, PyObject *Py_UNUSED(ignored))
-{
-    PyObject *ret = NULL;
-    int err;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    err = tsls_viterbi_release_memory(self->hmm);
-    if (err != 0) {
-        handle_library_error(err);
-        goto out;
-    }
-    ret = Py_BuildValue("");
-out:
-    return ret;
-}
-
-static PyObject *
-Hmm_get_mean_traceback_size(Hmm *self, void *closure)
-{
-    PyObject *ret = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    ret = Py_BuildValue("d", tsls_viterbi_get_mean_traceback_size(self->hmm));
-out:
-    return ret;
-}
-
-static PyObject *
-Hmm_get_mean_num_values(Hmm *self, void *closure)
-{
-    PyObject *ret = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    ret = Py_BuildValue("d", tsls_viterbi_get_mean_num_values(self->hmm));
-out:
-    return ret;
-}
-
-static PyObject *
-Hmm_get_max_num_values(Hmm *self, void *closure)
-{
-    PyObject *ret = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    ret = Py_BuildValue("n", (Py_ssize_t) self->hmm->stats_max_values);
-out:
-    return ret;
-}
-
-static PyObject *
-Hmm_get_mean_num_updated(Hmm *self, void *closure)
-{
-    PyObject *ret = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    ret = Py_BuildValue("d", tsls_viterbi_get_mean_num_updated(self->hmm));
-out:
-    return ret;
-}
-
-static PyObject *
-Hmm_get_mean_delta_size(Hmm *self, void *closure)
-{
-    PyObject *ret = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    ret = Py_BuildValue("d", tsls_viterbi_get_mean_delta_size(self->hmm));
-out:
-    return ret;
-}
-
-static PyObject *
-Hmm_get_num_sparse_sites(Hmm *self, void *closure)
-{
-    PyObject *ret = NULL;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-    ret = Py_BuildValue("n", (Py_ssize_t) self->hmm->num_sparse_sites);
-out:
-    return ret;
-}
-
-static PyObject *
-Hmm_get_total_memory(Hmm *self, void *closure)
-{
-    PyObject *ret = NULL;
-    unsigned long val;
-
-    if (Hmm_check_state(self) != 0) {
-        goto out;
-    }
-
-#if defined(TSLS_NO_ATOMICS)
-    /* Without atomics, return an obviously wrong value */
-    val = (unsigned long) PY_SSIZE_T_MAX;
-#else
-    val = tsls_viterbi_get_total_memory(self->hmm);
-#endif
-    ret = Py_BuildValue("k", val);
-
-out:
-    return ret;
-}
-
-static PyGetSetDef Hmm_getsetters[] = {
-    { "mean_traceback_size", (getter) Hmm_get_mean_traceback_size, NULL,
-        "The mean size of the traceback per site." },
-    { "mean_num_values", (getter) Hmm_get_mean_num_values, NULL,
-        "The mean length of the likelihood list after each site in the last run" },
-    { "max_num_values", (getter) Hmm_get_max_num_values, NULL,
-        "The maximum length of the likelihood list after a site in the last run" },
-    { "mean_num_updated", (getter) Hmm_get_mean_num_updated, NULL,
-        "The mean number of node values computed per site in the last run" },
-    { "mean_delta_size", (getter) Hmm_get_mean_delta_size, NULL,
-        "The mean number of entries in the traceback delta per site in the last "
-        "Viterbi run" },
-    { "num_sparse_sites", (getter) Hmm_get_num_sparse_sites, NULL,
-        "The number of sites processed sparsely in the last Viterbi run." },
-    { "total_memory", (getter) Hmm_get_total_memory, NULL,
-        "The total amount of memory used by this HMM." },
-    { NULL } /* Sentinel */
-};
-
-static PyMethodDef Hmm_methods[] = {
-    { "viterbi", (PyCFunction) Hmm_viterbi, METH_VARARGS | METH_KEYWORDS,
-        "Runs the Viterbi algorithm and returns a most likely path for the "
-        "haplotype and the haplotype it gives." },
-    { "viterbi_matrix", (PyCFunction) Hmm_viterbi_matrix, METH_VARARGS | METH_KEYWORDS,
-        "Runs the Viterbi algorithm and also returns the compressed matrix of "
-        "normalised values and recombination flags." },
-    { "sample_path", (PyCFunction) Hmm_sample_path, METH_VARARGS | METH_KEYWORDS,
-        "Draws a copying path by stochastic traceback of a forward run." },
-    { "forward_matrix", (PyCFunction) Hmm_forward_matrix, METH_VARARGS | METH_KEYWORDS,
-        "Runs the forward algorithm and returns the compressed matrix arrays." },
-    { "backward_matrix", (PyCFunction) Hmm_backward_matrix, METH_VARARGS | METH_KEYWORDS,
-        "Runs the backward algorithm and returns the compressed matrix arrays." },
-    { "_release_memory", (PyCFunction) Hmm_release_memory, METH_NOARGS,
-        "Frees the memory of the traceback. The Hmm must not be running." },
-    { NULL } /* Sentinel */
-};
-
-static PyTypeObject HmmType = {
-    // clang-format off
-    PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "_tsls.Hmm",
-    .tp_basicsize = sizeof(Hmm),
-    .tp_dealloc = (destructor) Hmm_dealloc,
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Hmm objects",
-    .tp_methods = Hmm_methods,
-    .tp_getset = Hmm_getsetters,
-    .tp_init = (initproc) Hmm_init,
-    .tp_new = PyType_GenericNew,
-    // clang-format on
-};
-
-/*===================================================================
  * The algorithms
  *===================================================================
  */
@@ -1156,6 +408,130 @@ DEFINE_ALGORITHM(Sampler, sampler, tsls_sampler_alloc, true)
 DEFINE_ALGORITHM(Forward, forward, tsls_forward_alloc, true)
 DEFINE_ALGORITHM(Backward, backward, tsls_backward_alloc, true)
 DEFINE_ALGORITHM(Sweep, sweep, sweep_alloc, false)
+
+/*===================================================================
+ * Inputs and outputs of the runs
+ *===================================================================
+ */
+
+/* Return a new reference to the specified rate as an array of doubles with a
+ * value for each site, or NULL with an exception set. */
+static PyArrayObject *
+parse_rate(PyObject *rate, const char *name, size_t num_sites)
+{
+    PyArrayObject *ret = NULL;
+    PyArrayObject *array = NULL;
+
+    array
+        = (PyArrayObject *) PyArray_FROMANY(rate, NPY_FLOAT64, 1, 1, NPY_ARRAY_IN_ARRAY);
+    if (array == NULL) {
+        goto out;
+    }
+    if (PyArray_DIM(array, 0) != (npy_intp) num_sites) {
+        PyErr_Format(PyExc_ValueError, "Size of %s array must be num_sites", name);
+        goto out;
+    }
+    ret = array;
+    array = NULL;
+out:
+    Py_XDECREF(array);
+    return ret;
+}
+
+/* Return a new reference to the specified haplotype as an array with a value
+ * for each site, or NULL with an exception set. */
+static PyArrayObject *
+parse_haplotype(PyObject *haplotype, size_t num_sites)
+{
+    PyArrayObject *ret = NULL;
+    PyArrayObject *array = NULL;
+
+    array = (PyArrayObject *) PyArray_FROMANY(
+        haplotype, NPY_INT8, 1, 1, NPY_ARRAY_IN_ARRAY);
+    if (array == NULL) {
+        goto out;
+    }
+    if (PyArray_DIM(array, 0) != (npy_intp) num_sites) {
+        PyErr_SetString(PyExc_ValueError, "Incorrect size for input haplotype.");
+        goto out;
+    }
+    ret = array;
+    array = NULL;
+out:
+    Py_XDECREF(array);
+    return ret;
+}
+
+/* Return the compressed matrix as a tuple of flat arrays
+ * (normalisation_factor, offsets, nodes, values[, flags]), where the values
+ * at site j are values[offsets[j]: offsets[j + 1]] and similarly for nodes
+ * and flags. */
+static PyObject *
+compressed_matrix_to_tuple(const tsls_compressed_matrix_t *cm, bool with_flags)
+{
+    PyObject *ret = NULL;
+    PyArrayObject *norm = NULL;
+    PyArrayObject *offsets = NULL;
+    PyArrayObject *nodes = NULL;
+    PyArrayObject *values = NULL;
+    PyArrayObject *flags = NULL;
+    const size_t num_sites = cm->num_sites;
+    npy_intp dims[1];
+    uint64_t *offsets_data;
+    tsk_id_t *nodes_data;
+    double *values_data;
+    int8_t *flags_data = NULL;
+    size_t j, k, offset;
+
+    dims[0] = (npy_intp) num_sites;
+    norm = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    dims[0] = (npy_intp) num_sites + 1;
+    offsets = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_UINT64);
+    dims[0] = (npy_intp) tsls_compressed_matrix_get_total_values(cm);
+    nodes = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT32);
+    values = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    flags = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_INT8);
+    if (norm == NULL || offsets == NULL || nodes == NULL || values == NULL
+        || flags == NULL) {
+        goto out;
+    }
+    memcpy(PyArray_DATA(norm), cm->normalisation_factor, num_sites * sizeof(double));
+    offsets_data = PyArray_DATA(offsets);
+    nodes_data = PyArray_DATA(nodes);
+    values_data = PyArray_DATA(values);
+    flags_data = PyArray_DATA(flags);
+    offset = 0;
+    for (j = 0; j < num_sites; j++) {
+        offsets_data[j] = offset;
+        for (k = 0; k < cm->num_values[j]; k++) {
+            nodes_data[offset] = cm->nodes[j][k];
+            values_data[offset] = cm->values[j][k];
+            flags_data[offset] = cm->flags[j] == NULL ? -1 : cm->flags[j][k];
+            offset++;
+        }
+    }
+    offsets_data[num_sites] = offset;
+    if (with_flags) {
+        ret = Py_BuildValue("(NNNNN)", norm, offsets, nodes, values, flags);
+        flags = NULL;
+    } else {
+        ret = Py_BuildValue("(NNNN)", norm, offsets, nodes, values);
+    }
+    if (ret == NULL) {
+        goto out;
+    }
+    norm = NULL;
+    offsets = NULL;
+    nodes = NULL;
+    values = NULL;
+out:
+    Py_XDECREF(norm);
+    Py_XDECREF(offsets);
+    Py_XDECREF(nodes);
+    Py_XDECREF(values);
+    Py_XDECREF(flags);
+    return ret;
+}
 
 /* The inputs of every run: the haplotype and the two rates, as arrays with
  * an entry for each site. */
@@ -1899,14 +1275,6 @@ init_tsls(void)
     }
     Py_INCREF(&IndexType);
     PyModule_AddObject(module, "Index", (PyObject *) &IndexType);
-
-    /* Hmm type */
-    HmmType.tp_new = PyType_GenericNew;
-    if (PyType_Ready(&HmmType) < 0) {
-        INITERROR;
-    }
-    Py_INCREF(&HmmType);
-    PyModule_AddObject(module, "Hmm", (PyObject *) &HmmType);
 
     /* The algorithms */
     for (j = 0; j < sizeof(algorithm_types) / sizeof(*algorithm_types); j++) {

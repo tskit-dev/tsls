@@ -259,10 +259,9 @@ class TestIndex:
             _ = index.num_alleles
         with pytest.raises(SystemError, match="not initialised"):
             _ = index.num_tree_nodes
-        with pytest.raises(SystemError, match="not initialised"):
-            _tsls.Viterbi(index)
-        with pytest.raises(SystemError, match="not initialised"):
-            _tsls.Sweep(index)
+        for cls in TYPES:
+            with pytest.raises(SystemError, match="Index not initialised"):
+                cls(index)
 
     def test_alleles(self):
         tables = tables_dict(example_ts())
@@ -1624,7 +1623,6 @@ class TestModule:
         assert names == {
             "Backward",
             "Forward",
-            "Hmm",
             "Index",
             "LibraryError",
             "MISSING_DATA",
