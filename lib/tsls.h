@@ -196,13 +196,13 @@ typedef struct {
      * if it is not in the traceback's set */
     int8_t traceback_flag;
     /* The walks up the tree to the nearest node with a likelihood are
-     * cached (see tsls_hmm_find_listed). A node with a likelihood has
+     * cached (see tsls_state_find_listed). A node with a likelihood has
      * cache_stamp TSLS_LISTED_STAMP, the largest value. An unlisted node
-     * whose cache_stamp equals the HMM's has a listed_ancestor that leads,
+     * whose cache_stamp equals the state's has a listed_ancestor that leads,
      * by following listed_ancestor through unlisted nodes, to its nearest
      * ancestor with a likelihood, and every node between them on the path
      * has the current stamp too, so that listing one of them clears the
-     * caches (see tsls_hmm_mark_listed). Stale stamps are smaller than the
+     * caches (see tsls_state_mark_listed). Stale stamps are smaller than the
      * HMM's,
      * so a walk stops at the first node with cache_stamp >= the HMM's, and
      * incrementing the HMM's stamp clears every cache. */
@@ -265,19 +265,50 @@ typedef struct {
     tsk_id_t node, site;
 } tsls_sample_link_t;
 
+/* The tree at a position of a tree sequence and the values of its nodes,
+ * which is what the algorithms have in common: each of them keeps one, and
+ * moves it through the trees as it goes through the sites. The index is
+ * borrowed.
+ *
+ * The tree is kept as the parent of each node and its number of children.
+ * A value is kept for some of the nodes (the listed nodes, likelihood_nodes,
+ * which include every root), and each of the others has the value of its
+ * nearest listed ancestor: a likelihood in the forward and backward
+ * algorithms, and a cost in Viterbi and when sampling a path. The walks to
+ * that ancestor are cached (see tsls_node_t).
+ *
+ * The state is that of the tree at a site only during a run. Each run
+ * starts by building the tree of its first site, and the tracebacks leave
+ * the tree with other parents (see tsls_state_init_traceback_tree). */
+typedef struct {
+    int flags;
+    const tsls_index_t *index;
+    size_t num_nodes;
+    /* The per-node state, including the tree's parent links. There is an
+     * entry more than the number of nodes, for the virtual root that the
+     * roots of the traceback's tree have as their parent. */
+    tsls_node_t *tree;
+    tsls_likelihood_t *likelihood;
+    /* The walk caches are valid on nodes whose cache_stamp equals this;
+     * incrementing it clears them all (see tsls_state_clear_walk_caches) */
+    uint32_t cache_stamp;
+    /* The number of children of each node in the current tree */
+    int32_t *num_children;
+    /* The listed nodes */
+    int num_likelihood_nodes;
+    tsk_id_t *likelihood_nodes;
+    /* Scratch: the nodes that a change of tree leaves with no edges, and
+     * the nodes whose alleles are memoised at a site */
+    tsk_id_t *likelihood_nodes_tmp;
+} tsls_state_t;
+
 /* The Li and Stephens HMM on a tree sequence. The index is borrowed, and
  * must not be changed or freed while the HMM is in use. It holds the working
  * memory of a run, and can be run any number of times, with any parameters. */
 typedef struct {
-    int flags;
+    tsls_state_t state;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
-    const tsls_index_t *index;
-    const tsk_treeseq_t *tree_sequence;
-    size_t num_nodes;
-    size_t num_sites;
-    const double *sites_position;
-    double sequence_length;
     /* The parameters of the current run, which are input and not state: a
      * copy of the struct given to the run, so the rates are borrowed. It is
      * zeroed between runs. */
@@ -306,24 +337,13 @@ typedef struct {
     tsls_sample_link_t *sample_predecessor;
     tsls_sample_link_t sample_end, sample_left;
     double sample_log_likelihood;
-    /* The per-node state, including the tree's parent links */
-    tsls_node_t *tree;
-    tsls_likelihood_t *likelihood;
-    /* The walk caches are valid on nodes whose cache_stamp equals this;
-     * incrementing it clears them all (see tsls_hmm_clear_walk_caches) */
-    uint32_t cache_stamp;
-    /* The number of children of each node in the current tree */
-    int32_t *num_children;
     /* The number of nodes in the subtree below each node, including itself.
      * Only maintained for the forward and backward algorithms. */
     int64_t *num_below;
     /* The number of nodes in the tree that inherit each likelihood value. */
     int64_t *num_inheriting;
-    int num_likelihood_nodes;
     /* At each site, record a node with the maximum likelihood. */
     tsk_id_t *max_likelihood_node;
-    tsk_id_t *likelihood_nodes_tmp;
-    tsk_id_t *likelihood_nodes;
     tsls_traceback_delta_t *traceback;
     /* Scratch buffer for the recombination flags of the list at a site */
     int8_t *traceback_flags_tmp;

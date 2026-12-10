@@ -501,21 +501,21 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
     PyArrayObject *recombination_array = NULL;
     PyArrayObject *mismatch_array = NULL;
     PyArrayObject *forward_norm_array = NULL;
-    const size_t num_sites = self->hmm->num_sites;
+    const size_t num_sites = self->hmm->state.index->num_sites;
     tsls_hmm_params_t params = { 0 };
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
 
-    haplotype_array = parse_haplotype(haplotype, self->hmm->num_sites);
+    haplotype_array = parse_haplotype(haplotype, self->hmm->state.index->num_sites);
     if (haplotype_array == NULL) {
         goto out;
     }
     recombination_array
-        = parse_rate(recombination, "recombination", self->hmm->num_sites);
+        = parse_rate(recombination, "recombination", self->hmm->state.index->num_sites);
     if (recombination_array == NULL) {
         goto out;
     }
-    mismatch_array = parse_rate(mismatch, "mismatch", self->hmm->num_sites);
+    mismatch_array = parse_rate(mismatch, "mismatch", self->hmm->state.index->num_sites);
     if (mismatch_array == NULL) {
         goto out;
     }
@@ -535,7 +535,7 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
     params.mismatch_rate = PyArray_DATA(mismatch_array);
     params.prune_threshold = 0;
     err = tsls_compressed_matrix_alloc(
-        &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
+        &cm, num_sites, 2 * (self->hmm->state.num_nodes + 1) * sizeof(double));
     cm_allocated = true;
     if (err != 0) {
         handle_library_error(err);
@@ -653,17 +653,17 @@ Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
         }
         params.sample_ties = method != SAMPLE_PATH;
     }
-    num_sites = self->hmm->num_sites;
-    haplotype_array = parse_haplotype(haplotype, self->hmm->num_sites);
+    num_sites = self->hmm->state.index->num_sites;
+    haplotype_array = parse_haplotype(haplotype, self->hmm->state.index->num_sites);
     if (haplotype_array == NULL) {
         goto out;
     }
     recombination_array
-        = parse_rate(recombination, "recombination", self->hmm->num_sites);
+        = parse_rate(recombination, "recombination", self->hmm->state.index->num_sites);
     if (recombination_array == NULL) {
         goto out;
     }
-    mismatch_array = parse_rate(mismatch, "mismatch", self->hmm->num_sites);
+    mismatch_array = parse_rate(mismatch, "mismatch", self->hmm->state.index->num_sites);
     if (mismatch_array == NULL) {
         goto out;
     }
@@ -688,7 +688,7 @@ Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
     memset(PyArray_DATA(match), 0xff, (size_t) dims[0]);
     if (with_matrix) {
         err = tsls_compressed_matrix_alloc(
-            &cm, num_sites, 2 * (self->hmm->num_nodes + 1) * sizeof(double));
+            &cm, num_sites, 2 * (self->hmm->state.num_nodes + 1) * sizeof(double));
         cm_allocated = true;
         if (err != 0) {
             handle_library_error(err);

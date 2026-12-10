@@ -1760,7 +1760,7 @@ run_viterbi(tsls_hmm_t *hmm, const tsls_hmm_params_t *params, tsk_id_t start,
 {
     int ret;
 
-    CU_ASSERT_FATAL(hmm->num_sites <= MAX_TEST_SITES);
+    CU_ASSERT_FATAL(hmm->state.index->num_sites <= MAX_TEST_SITES);
     memset(result, 0, sizeof(*result));
     ret = tsls_hmm_viterbi(hmm, params, start, end, h, result->match,
         &result->path_length, result->left, result->right, result->parent,
@@ -3218,19 +3218,19 @@ test_stamp_wraparound(void)
         hmm = &fixture.hmm[j];
         run_viterbi(hmm, &params, 0, end, h, &expected);
         CU_ASSERT(hmm->recorder.current_stamp < UINT32_MAX / 2);
-        CU_ASSERT(hmm->cache_stamp < TSLS_LISTED_STAMP / 2);
+        CU_ASSERT(hmm->state.cache_stamp < TSLS_LISTED_STAMP / 2);
 
         hmm->recorder.current_stamp = UINT32_MAX - 2;
-        hmm->cache_stamp = TSLS_LISTED_STAMP - 1;
+        hmm->state.cache_stamp = TSLS_LISTED_STAMP - 1;
         run_viterbi(hmm, &params, 0, end, h, &result);
         verify_results_equal(&result, &expected);
         CU_ASSERT(hmm->recorder.current_stamp < UINT32_MAX / 2);
-        CU_ASSERT(hmm->cache_stamp < TSLS_LISTED_STAMP / 2);
+        CU_ASSERT(hmm->state.cache_stamp < TSLS_LISTED_STAMP / 2);
     }
     /* The walks are cached in the forward and backward algorithms too */
-    fixture.hmm[HMM_DEFAULT].cache_stamp = TSLS_LISTED_STAMP - 1;
+    fixture.hmm[HMM_DEFAULT].state.cache_stamp = TSLS_LISTED_STAMP - 1;
     check_all(&fixture, &params, h);
-    CU_ASSERT(fixture.hmm[HMM_DEFAULT].cache_stamp < TSLS_LISTED_STAMP / 2);
+    CU_ASSERT(fixture.hmm[HMM_DEFAULT].state.cache_stamp < TSLS_LISTED_STAMP / 2);
     fixture_free(&fixture);
 }
 
