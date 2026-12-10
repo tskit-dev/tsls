@@ -6,6 +6,27 @@
 .. currentmodule:: tsls
 ```
 
+## Running an algorithm once
+
+Each of these functions runs an algorithm on one haplotype against a tree
+sequence. It builds the {class}`tsls.Index` of the tree sequence and the
+working memory of the algorithm for the one run, so to run more than one
+haplotype, use the classes below.
+
+```{eval-rst}
+.. autofunction:: tsls.viterbi
+
+.. autofunction:: tsls.viterbi_matrix
+
+.. autofunction:: tsls.sample_path
+
+.. autofunction:: tsls.forward
+
+.. autofunction:: tsls.backward
+
+.. autofunction:: tsls.allele_probabilities
+```
+
 ## Matching
 
 ```{eval-rst}

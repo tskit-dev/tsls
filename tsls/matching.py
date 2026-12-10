@@ -891,6 +891,195 @@ class AlleleProbabilities(_tsls.AlleleProbabilities):
         )
 
 
+# The functions below run an algorithm once. Each builds the index of the
+# tree sequence and the working memory of the algorithm for the one run.
+
+
+def viterbi(
+    ts,
+    h,
+    recombination,
+    mismatch,
+    start=0,
+    end=None,
+    *,
+    model="all_nodes",
+    prune_threshold=None,
+    seed=None,
+):
+    """
+    Run the Viterbi algorithm on a haplotype against a tree sequence, over
+    the sites ``[start, end)``, and return the most likely copying path.
+
+    This builds a :class:`tsls.Index` of the tree sequence, with the
+    alleles numbered as tskit numbers them, and a :class:`tsls.Viterbi`,
+    for the one run. To run more than one haplotype against a tree
+    sequence, or to number the alleles in another way, build them once and
+    call :meth:`tsls.Viterbi.run`, which also documents the arguments in
+    full.
+
+    :param tskit.TreeSequence ts: The tree sequence to match against.
+    :param h: The haplotype: an int8 array with an allele index or
+        :data:`tsls.MISSING_DATA` for each site.
+    :param recombination: The recombination probability at each site: a
+        scalar or an array with one entry per site.
+    :param mismatch: The probability of each alternative allele at each
+        site: a scalar or an array with one entry per site.
+    :param int start: The first site to match.
+    :param int end: One past the last site to match. The default is the
+        number of sites.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :param float prune_threshold: As for :meth:`tsls.Viterbi.run`.
+    :param int seed: As for :meth:`tsls.Viterbi.run`.
+    :return: The :class:`tsls.ViterbiPath`.
+    :raises tsls.MatchImpossible: If no path has a likelihood above zero.
+    """
+    return Viterbi(Index(ts), model=model).run(
+        h,
+        recombination,
+        mismatch,
+        start,
+        end,
+        prune_threshold=prune_threshold,
+        seed=seed,
+    )
+
+
+def viterbi_matrix(
+    ts,
+    h,
+    recombination,
+    mismatch,
+    start=0,
+    end=None,
+    *,
+    model="all_nodes",
+    prune_threshold=None,
+    seed=None,
+):
+    """
+    Run the Viterbi algorithm as :func:`tsls.viterbi` does, and also return
+    the values stored in the traceback. Every site is processed in full, so
+    this is slower than :func:`tsls.viterbi`.
+
+    This builds a :class:`tsls.Index` and a :class:`tsls.Viterbi` for the
+    one run: see :func:`tsls.viterbi` and :meth:`tsls.Viterbi.run_matrix`.
+    The arguments are those of :func:`tsls.viterbi`.
+
+    :return: The :class:`tsls.ViterbiPath`, whose ``matrix`` is the
+        :class:`tsls.CompressedMatrix` of the values stored in the
+        traceback.
+    :raises tsls.MatchImpossible: If no path has a likelihood above zero.
+    """
+    return Viterbi(Index(ts), model=model).run_matrix(
+        h,
+        recombination,
+        mismatch,
+        start,
+        end,
+        prune_threshold=prune_threshold,
+        seed=seed,
+    )
+
+
+def sample_path(
+    ts, h, recombination, mismatch, start=0, end=None, *, seed, model="all_nodes"
+):
+    """
+    Draw a copying path for a haplotype against a tree sequence, over the
+    sites ``[start, end)``, from the posterior distribution of the paths.
+
+    This builds a :class:`tsls.Index` and a :class:`tsls.PathSampler` for
+    the one draw: see :func:`tsls.viterbi`. To draw more than one path,
+    build them once and call :meth:`tsls.PathSampler.run`.
+
+    :param tskit.TreeSequence ts: The tree sequence to match against.
+    :param h: The haplotype, as for :func:`tsls.viterbi`.
+    :param recombination: The recombination probability at each site.
+    :param mismatch: The probability of each alternative allele at each site.
+    :param int start: The first site to match.
+    :param int end: One past the last site. The default is the number of sites.
+    :param int seed: An unsigned 64-bit seed for reproducible draws.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :return: A :class:`tsls.SampledPath`.
+    :raises tsls.MatchImpossible: If the haplotype has zero likelihood.
+    """
+    return PathSampler(Index(ts), model=model).run(
+        h, recombination, mismatch, start, end, seed=seed
+    )
+
+
+def forward(ts, h, recombination, mismatch, *, model="all_nodes"):
+    """
+    Run the forward algorithm on a haplotype against a tree sequence.
+
+    This builds a :class:`tsls.Index` and a :class:`tsls.Forward` for the
+    one run: see :func:`tsls.viterbi`. To run more than one haplotype,
+    build them once and call :meth:`tsls.Forward.run`.
+
+    :param tskit.TreeSequence ts: The tree sequence to match against.
+    :param h: The haplotype, as for :func:`tsls.viterbi`.
+    :param recombination: The recombination probability at each site.
+    :param mismatch: The probability of each alternative allele at each site.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :return: The :class:`tsls.CompressedMatrix` of forward values, scaled
+        at each site.
+    :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
+    """
+    return Forward(Index(ts), model=model).run(h, recombination, mismatch)
+
+
+def backward(ts, h, recombination, mismatch, normalisation_factor, *, model="all_nodes"):
+    """
+    Run the backward algorithm on a haplotype against a tree sequence,
+    scaled by the normalisation factors of its forward matrix.
+
+    This builds a :class:`tsls.Index` and a :class:`tsls.Backward` for the
+    one run: see :func:`tsls.viterbi`. To run more than one haplotype,
+    build them once and call :meth:`tsls.Backward.run`.
+
+    :param tskit.TreeSequence ts: The tree sequence to match against.
+    :param h: The haplotype, as for :func:`tsls.viterbi`.
+    :param recombination: The recombination probability at each site.
+    :param mismatch: The probability of each alternative allele at each site.
+    :param normalisation_factor: The ``normalisation_factor`` array of the
+        :class:`tsls.CompressedMatrix` that :func:`tsls.forward` returned
+        for the same tree sequence, haplotype, probabilities and model.
+        Nothing checks that it is.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :return: The :class:`tsls.CompressedMatrix` of backward probabilities.
+    """
+    return Backward(Index(ts), model=model).run(
+        h, recombination, mismatch, normalisation_factor
+    )
+
+
+def allele_probabilities(ts, h, recombination, mismatch, *, model="all_nodes"):
+    """
+    Return the probability that each site of a haplotype was copied from a
+    node of a tree sequence with each allele, given the alleles of the
+    haplotype.
+
+    This builds a :class:`tsls.Index` and a
+    :class:`tsls.AlleleProbabilities` for the one run: see
+    :func:`tsls.viterbi`. To run more than one haplotype, build them once
+    and call :meth:`tsls.AlleleProbabilities.run`, which also documents the
+    result in full.
+
+    :param tskit.TreeSequence ts: The tree sequence to match against.
+    :param h: The haplotype, as for :func:`tsls.viterbi`.
+    :param recombination: The recombination probability at each site.
+    :param mismatch: The probability of each alternative allele at each site.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+    :return: A tuple ``(probabilities, normalisation_factor)``:
+        ``probabilities[j, a]`` is the probability that site ``j`` was
+        copied from a node with allele ``a``, and ``normalisation_factor``
+        is the array that :func:`tsls.forward` gives for the haplotype.
+    :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
+    """
+    return AlleleProbabilities(Index(ts), model=model).run(h, recombination, mismatch)
+
+
 class ViterbiManager:
     """
     Runs matches against a :class:`tsls.Index` in worker threads. Each

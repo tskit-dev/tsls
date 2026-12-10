@@ -143,6 +143,20 @@ print("Alleles:", index.alleles[differs, match.matched_haplotype[differs]])
 To match only some of the sites, give {meth}`tsls.Viterbi.run` the first
 site and one past the last site as `start` and `end`.
 
+## Running an algorithm once
+
+For one haplotype, {func}`tsls.viterbi` does the same in one call, given
+the tree sequence. It builds the index and the Viterbi each time it is
+called, so the classes are the way to run many haplotypes. There is a
+function like it for each algorithm: {func}`tsls.viterbi_matrix`,
+{func}`tsls.sample_path`, {func}`tsls.forward`, {func}`tsls.backward` and
+{func}`tsls.allele_probabilities`.
+
+```{code-cell}
+once = tsls.viterbi(ts, h, recombination=1e-3, mismatch=1e-3)
+print(np.array_equal(once.parent, match.parent))
+```
+
 ## Copying probabilities
 
 The forward and backward algorithms give the probability that each site

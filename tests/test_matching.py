@@ -3236,3 +3236,164 @@ def test_posterior_subnormal_recombination():
     sample = sampler.run([0, 1], rho, 0, seed=42)
     np.testing.assert_array_equal(sample.parent, [1, 0])
     assert sample.log_likelihood == pytest.approx(np.log(rho) - 2 * np.log(2))
+
+
+def assert_compressed_matrices_equal(matrix1, matrix2):
+    for attr in ["normalisation_factor", "offsets", "nodes", "values"]:
+        np.testing.assert_array_equal(getattr(matrix1, attr), getattr(matrix2, attr))
+
+
+MODELS = ["all_nodes", "tree_nodes", "conserving"]
+
+
+class TestFunctions:
+    """
+    The functions that run an algorithm once on a tree sequence give what
+    the method of the class gives for an index of the tree sequence with
+    the default alleles.
+    """
+
+    def example(self):
+        ts = wright_fisher_ts(3, num_trees_hint=8)
+        G = ts.genotype_matrix()
+        middle = ts.num_sites // 2
+        h = np.concatenate([G[:middle, 0], G[middle:, 5]]).astype(np.int8)
+        h[1] = tsls.MISSING_DATA
+        rho = np.linspace(0.01, 0.1, ts.num_sites)
+        mu = np.linspace(0.001, 0.02, ts.num_sites)
+        return ts, h, rho, mu
+
+    @pytest.mark.parametrize("model", MODELS)
+    def test_viterbi(self, model):
+        ts, h, rho, mu = self.example()
+        viterbi = tsls.Viterbi(tsls.Index(ts), model=model)
+        match = tsls.viterbi(ts, h, rho, mu, model=model)
+        assert isinstance(match, tsls.ViterbiPath)
+        assert (match.start, match.end) == (0, ts.num_sites)
+        assert match.matrix is None
+        assert_matches_equal(match, viterbi.run(h, rho, mu))
+        match = tsls.viterbi(ts, h, 0.05, 0.01, 2, ts.num_sites - 1, model=model)
+        assert (match.start, match.end) == (2, ts.num_sites - 1)
+        assert_matches_equal(match, viterbi.run(h, 0.05, 0.01, 2, ts.num_sites - 1))
+
+    def test_viterbi_options(self):
+        ts, h, rho, mu = self.example()
+        viterbi = tsls.Viterbi(tsls.Index(ts))
+        for seed in range(5):
+            assert_matches_equal(
+                tsls.viterbi(ts, h, rho, mu, start=1, end=6, seed=seed),
+                viterbi.run(h, rho, mu, 1, 6, seed=seed),
+            )
+        assert_matches_equal(
+            tsls.viterbi(ts, h, rho, mu, prune_threshold=1e-3),
+            viterbi.run(h, rho, mu, prune_threshold=1e-3),
+        )
+        with pytest.raises(ValueError, match="prune threshold"):
+            tsls.viterbi(ts, h, rho, mu, prune_threshold=2)
+
+    @pytest.mark.parametrize("model", MODELS)
+    def test_viterbi_matrix(self, model):
+        ts, h, rho, mu = self.example()
+        viterbi = tsls.Viterbi(tsls.Index(ts), model=model)
+        for kwargs in [
+            {},
+            {"start": 1, "end": 5},
+            {"seed": 3},
+            {"prune_threshold": 0.01},
+        ]:
+            match = tsls.viterbi_matrix(ts, h, rho, mu, model=model, **kwargs)
+            expected = viterbi.run_matrix(h, rho, mu, **kwargs)
+            assert_matches_equal(match, expected)
+            assert isinstance(match.matrix, tsls.CompressedMatrix)
+            assert_compressed_matrices_equal(match.matrix, expected.matrix)
+
+    @pytest.mark.parametrize("model", MODELS)
+    def test_sample_path(self, model):
+        ts, h, rho, mu = self.example()
+        sampler = tsls.PathSampler(tsls.Index(ts), model=model)
+        for seed in range(5):
+            for site_range in [(), (1, 6)]:
+                path = tsls.sample_path(
+                    ts, h, rho, mu, *site_range, seed=seed, model=model
+                )
+                expected = sampler.run(h, rho, mu, *site_range, seed=seed)
+                assert isinstance(path, tsls.SampledPath)
+                for attr in ["left", "right", "parent", "matched_haplotype"]:
+                    np.testing.assert_array_equal(
+                        getattr(path, attr), getattr(expected, attr)
+                    )
+                assert (path.start, path.end) == (expected.start, expected.end)
+                assert path.log_likelihood == expected.log_likelihood
+
+    def test_sample_path_needs_seed(self):
+        ts, h, rho, mu = self.example()
+        with pytest.raises(TypeError, match="seed"):
+            tsls.sample_path(ts, h, rho, mu)
+
+    @pytest.mark.parametrize("model", MODELS)
+    def test_forward_backward(self, model):
+        ts, h, rho, mu = self.example()
+        index = tsls.Index(ts)
+        forward = tsls.forward(ts, h, rho, mu, model=model)
+        assert isinstance(forward, tsls.CompressedMatrix)
+        assert_compressed_matrices_equal(
+            forward, tsls.Forward(index, model=model).run(h, rho, mu)
+        )
+        norm = forward.normalisation_factor
+        backward = tsls.backward(ts, h, rho, mu, norm, model=model)
+        assert isinstance(backward, tsls.CompressedMatrix)
+        assert_compressed_matrices_equal(
+            backward, tsls.Backward(index, model=model).run(h, rho, mu, norm)
+        )
+
+    @pytest.mark.parametrize("model", MODELS)
+    def test_allele_probabilities(self, model):
+        ts, h, rho, mu = self.example()
+        Q, norm = tsls.allele_probabilities(ts, h, rho, mu, model=model)
+        expected = tsls.AlleleProbabilities(tsls.Index(ts), model=model).run(h, rho, mu)
+        np.testing.assert_array_equal(Q, expected[0])
+        np.testing.assert_array_equal(norm, expected[1])
+        np.testing.assert_allclose(
+            norm, tsls.forward(ts, h, rho, mu, model=model).normalisation_factor
+        )
+
+    def test_default_model(self):
+        ts, h, rho, mu = self.example()
+        assert_matches_equal(
+            tsls.viterbi(ts, h, rho, mu),
+            tsls.viterbi(ts, h, rho, mu, model="all_nodes"),
+        )
+        assert_compressed_matrices_equal(
+            tsls.forward(ts, h, rho, mu),
+            tsls.forward(ts, h, rho, mu, model="all_nodes"),
+        )
+
+    @pytest.mark.parametrize(
+        ("function", "extra"),
+        [
+            (tsls.viterbi, {}),
+            (tsls.viterbi_matrix, {}),
+            (tsls.sample_path, {"seed": 1}),
+            (tsls.forward, {}),
+            (tsls.backward, {"normalisation_factor": None}),
+            (tsls.allele_probabilities, {}),
+        ],
+    )
+    def test_arguments(self, function, extra):
+        ts, h, rho, mu = self.example()
+        if "normalisation_factor" in extra:
+            extra = {"normalisation_factor": np.ones(ts.num_sites)}
+        with pytest.raises(ValueError, match="Unknown model"):
+            function(ts, h, rho, mu, model="no_such_model", **extra)
+        # The model is a keyword, and the tree sequence is not an index
+        with pytest.raises(TypeError):
+            function(ts, h, rho, mu, **extra, no_such_argument=1)
+        positional = [np.ones(ts.num_sites)] if function is tsls.backward else []
+        if function in (tsls.viterbi, tsls.viterbi_matrix, tsls.sample_path):
+            positional = [0, ts.num_sites]
+        with pytest.raises(TypeError, match="positional"):
+            function(ts, h, rho, mu, *positional, "all_nodes")
+        with pytest.raises((TypeError, AttributeError)):
+            function(tsls.Index(ts), h, rho, mu, **extra)
+        with pytest.raises(ValueError, match="haplotype"):
+            function(ts, h[:-1], rho, mu, **extra)

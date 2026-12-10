@@ -23,13 +23,19 @@ API = [
     "ViterbiManager",
     "ViterbiPath",
     "__version__",
+    "allele_probabilities",
+    "backward",
+    "forward",
     "mismatch_odds",
     "mismatch_probability",
     "path_threshold",
     "read_genetic_map",
     "recombination_probabilities",
     "recombination_probability",
+    "sample_path",
     "switch_odds",
+    "viterbi",
+    "viterbi_matrix",
 ]
 
 
