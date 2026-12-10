@@ -361,7 +361,6 @@ typedef struct {
      * left_cost + forced_cost. forced_source is the node for each site
      * whose ceiling is the second of these, and NULL_NODE for the others:
      * a switch into the site is from it, and not from the best node. */
-    bool track_left;
     double left_cost;
     tsk_id_t left_node;
     tsk_id_t *forced_source;

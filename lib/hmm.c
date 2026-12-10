@@ -1303,10 +1303,10 @@ tsls_recorder_next_stamp(tsls_recorder_t *self)
     self->current_stamp++;
 }
 
-/* Remove the nodes that have left the tree (whose likelihood is
- * NOT_IN_TREE) from the list of nodes with likelihoods. */
+/* Remove the nodes whose likelihood is NOT_IN_TREE from the list of nodes
+ * with likelihoods. */
 static void
-tsls_hmm_remove_left_nodes(tsls_hmm_t *self)
+tsls_hmm_compact_likelihood_nodes(tsls_hmm_t *self)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     int j, k;
@@ -1320,6 +1320,30 @@ tsls_hmm_remove_left_nodes(tsls_hmm_t *self)
         }
     }
     self->num_likelihood_nodes = k;
+}
+
+/* Take the values from the nodes that have left the tree, which
+ * tsls_hmm_update_tree returned the number of. We mark the nodes and then
+ * remove them from the likelihood list in one pass, rather than one pass
+ * for each node. */
+static ALWAYS_INLINE void
+tsls_hmm_remove_left_nodes(tsls_hmm_t *self, int num_left, tsls_recorder_t *recorder)
+{
+    tsls_likelihood_t *restrict L = self->likelihood;
+    const tsk_id_t *restrict left = self->likelihood_nodes_tmp;
+    tsk_id_t u;
+    int k;
+
+    for (k = 0; k < num_left; k++) {
+        u = left[k];
+        /* An isolated node has no descendants, so no walk ends here */
+        tsls_hmm_record(self, recorder, u);
+        L[u].value = NOT_IN_TREE;
+        self->tree[u].cache_stamp = 0;
+    }
+    if (num_left > 0) {
+        tsls_hmm_compact_likelihood_nodes(self);
+    }
 }
 
 static inline void
@@ -1502,20 +1526,23 @@ tsls_sum_cost(double a, double b)
 
 /* Apply the edge removals and insertions recorded in the tree position,
  * which has just moved to the next tree in its direction of travel. The
- * nodes that enter the tree are given the specified value. */
-static ALWAYS_INLINE void
+ * nodes that enter the tree are given the specified value.
+ *
+ * Returns the number of nodes that have left the tree. They are the first
+ * entries of likelihood_nodes_tmp, in the order that they became isolated,
+ * and still have their values: the caller reads what its algorithm needs of
+ * them, and then calls tsls_hmm_remove_left_nodes. */
+static ALWAYS_INLINE int
 tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp,
     const tsls_likelihood_t *entering, tsls_recorder_t *recorder, int64_t *num_below,
     tsls_children_t *children)
 {
-    tsls_likelihood_t *restrict L = self->likelihood;
     const tsls_edge_t *restrict out = tsls_index_get_edges(self->index, tp->out.order);
     const tsls_edge_t *restrict in = tsls_index_get_edges(self->index, tp->in.order);
     const int direction = tp->direction;
     tsk_id_t *restrict isolated = self->likelihood_nodes_tmp;
     tsk_id_t j, u;
     int k, num_left, num_isolated = 0;
-    double cost;
 
     /* The numbering is for one tree (see tsls_hmm_number_tree) */
     self->tree_numbered = false;
@@ -1528,47 +1555,82 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp,
             self, in[j].parent, in[j].child, entering, recorder, num_below, children);
     }
     /* Nodes that are still isolated have left the tree. Nodes that were
-     * isolated and then inserted again keep their likelihoods. We mark the
-     * nodes that have left and then remove them from the likelihood list in
-     * one pass, rather than one pass for each node. */
+     * isolated and then inserted again keep their likelihoods. */
     num_left = 0;
     for (k = 0; k < num_isolated; k++) {
         u = isolated[k];
         if (!tsls_hmm_in_tree(self, u)) {
-            /* An isolated node has no descendants, so no walk ends here */
-            tsls_hmm_record(self, recorder, u);
-            if (self->sample_predecessor != NULL) {
-                /* A weighted reservoir of departing nodes. Nodes that enter
-                 * and leave again between sites have zero weight. */
-                if (isfinite(L[u].value)) {
-                    self->left_cost = tsls_sum_cost(self->left_cost, L[u].value);
-                    if (self->sample_left.node == NULL_NODE
-                        || tsls_draw_uniform(self->params.seed, self->last_site + 1,
-                               TSLS_STREAM_LEFT, u)
-                               < exp(self->left_cost - L[u].value)) {
-                        self->sample_left = (tsls_sample_link_t) { u, L[u].site };
-                    }
-                }
-            } else if (self->mode == MODE_FORWARD) {
-                self->left_total += L[u].value;
-            } else if (self->track_left) {
-                /* A dead node costs at least the next site's ceiling less
-                 * its forced cost, so it cannot lower the ceiling, and
-                 * its cost here need not be its own (see
-                 * tsls_hmm_process_site_viterbi_dense) */
-                cost = tsls_hmm_deferred_cost(self, L[u].value, L[u].site);
-                if (cost < self->left_cost && cost < self->dead_cost) {
-                    self->left_cost = cost;
-                    self->left_node = u;
-                }
-            }
-            L[u].value = NOT_IN_TREE;
-            self->tree[u].cache_stamp = 0;
+            isolated[num_left] = u;
             num_left++;
         }
     }
-    if (num_left > 0) {
-        tsls_hmm_remove_left_nodes(self);
+    return num_left;
+}
+
+/* What each algorithm keeps of the nodes that have left the tree (see
+ * tsls_hmm_update_tree) before the next site, in the conserving model or
+ * to sample a path. */
+
+/* The forward algorithm: add their likelihoods to the total. */
+static inline void
+tsls_hmm_sum_left_nodes(const tsls_hmm_t *self, int num_left, double *total)
+{
+    const tsls_likelihood_t *restrict L = self->likelihood;
+    const tsk_id_t *restrict left = self->likelihood_nodes_tmp;
+    int k;
+
+    for (k = 0; k < num_left; k++) {
+        *total += L[left[k]].value;
+    }
+}
+
+/* Viterbi: the first of the least cost, if it is alive. */
+static inline void
+tsls_hmm_best_left_node(tsls_hmm_t *self, int num_left)
+{
+    const tsls_likelihood_t *restrict L = self->likelihood;
+    const tsk_id_t *restrict left = self->likelihood_nodes_tmp;
+    tsk_id_t u;
+    double cost;
+    int k;
+
+    for (k = 0; k < num_left; k++) {
+        u = left[k];
+        /* A dead node costs at least the next site's ceiling less
+         * its forced cost, so it cannot lower the ceiling, and
+         * its cost here need not be its own (see
+         * tsls_hmm_process_site_viterbi_dense) */
+        cost = tsls_hmm_deferred_cost(self, L[u].value, L[u].site);
+        if (cost < self->left_cost && cost < self->dead_cost) {
+            self->left_cost = cost;
+            self->left_node = u;
+        }
+    }
+}
+
+/* Sampling a path: their total weight, and one of them drawn with
+ * probability in proportion to its weight. */
+static inline void
+tsls_hmm_sample_left_node(tsls_hmm_t *self, int num_left)
+{
+    const tsls_likelihood_t *restrict L = self->likelihood;
+    const tsk_id_t *restrict left = self->likelihood_nodes_tmp;
+    tsk_id_t u;
+    int k;
+
+    for (k = 0; k < num_left; k++) {
+        u = left[k];
+        /* A weighted reservoir of departing nodes. Nodes that enter
+         * and leave again between sites have zero weight. */
+        if (isfinite(L[u].value)) {
+            self->left_cost = tsls_sum_cost(self->left_cost, L[u].value);
+            if (self->sample_left.node == NULL_NODE
+                || tsls_draw_uniform(
+                       self->params.seed, self->last_site + 1, TSLS_STREAM_LEFT, u)
+                       < exp(self->left_cost - L[u].value)) {
+                self->sample_left = (tsls_sample_link_t) { u, L[u].site };
+            }
+        }
     }
 }
 
@@ -3144,6 +3206,11 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
      * down the tree from the node that has it */
     tsls_children_t *children
         = self->sample_predecessor != NULL ? &self->children : NULL;
+    /* In the conserving model, Viterbi keeps the best of the nodes that
+     * leave the tree before a site */
+    const bool track_left
+        = mode == MODE_VITERBI && tsls_model_is_conserving(self->model);
+    int num_left;
     bool valid, new_tree;
     int handled;
 
@@ -3153,7 +3220,6 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
         = mode == MODE_VITERBI || self->sample_predecessor != NULL ? INFINITY : 0;
     entering.ancestor = NULL_NODE;
     self->left_total = 0;
-    self->track_left = mode == MODE_VITERBI && tsls_model_is_conserving(self->model);
     self->left_cost = INFINITY;
     self->left_node = NULL_NODE;
     self->stats_num_sites = 0;
@@ -3225,7 +3291,16 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
             /* In Viterbi, as of the last site */
             entering.site = self->last_site;
             entering.current = entering.value;
-            tsls_hmm_update_tree(self, &tp, &entering, recorder, num_below, children);
+            num_left = tsls_hmm_update_tree(
+                self, &tp, &entering, recorder, num_below, children);
+            if (self->sample_predecessor != NULL) {
+                tsls_hmm_sample_left_node(self, num_left);
+            } else if (mode == MODE_FORWARD) {
+                tsls_hmm_sum_left_nodes(self, num_left, &self->left_total);
+            } else if (track_left) {
+                tsls_hmm_best_left_node(self, num_left);
+            }
+            tsls_hmm_remove_left_nodes(self, num_left, recorder);
             new_tree = true;
         }
         if (self->flags & TSLS_EXTENDED_CHECKS) {
