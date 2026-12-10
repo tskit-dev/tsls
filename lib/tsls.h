@@ -111,6 +111,16 @@ typedef struct {
     size_t num_nodes;
 } tsls_recorder_t;
 
+/* The children of each node of a tree, as doubly linked lists: the first
+ * child of each node (or -1), and the next and previous siblings of each
+ * child. Kept by the algorithms that draw a node at random among those in
+ * part of a tree. */
+typedef struct {
+    tsk_id_t *first;
+    tsk_id_t *next;
+    tsk_id_t *prev;
+} tsls_children_t;
+
 /* The compressed output of the forward and backward algorithms. At each
  * site we store a list of (node, value) pairs: the value for a node in the
  * tree is the value of its nearest ancestor (including itself) in this list.
@@ -360,6 +370,9 @@ typedef struct {
     int ceiling_stack_size;
     /* The changes at the current site, for its traceback delta */
     tsls_recorder_t recorder;
+    /* The child lists, for sampling a path and for a seeded traceback: a
+     * view of first_child, subtree_end and preorder_node */
+    tsls_children_t children;
     /* Sparse Viterbi sites (see tsls_hmm_number_tree and
      * tsls_hmm_process_site_viterbi_sparse). A tree is numbered if it has at
      * least sparse_min_sites sites left. Then preorder[u] is the position of
