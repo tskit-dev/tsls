@@ -833,8 +833,10 @@ tsls_hmm_equivalent_costs(const tsls_hmm_t *self, double x, double y)
     return x == y || (x >= self->dead_cost && y >= self->dead_cost);
 }
 
+/* Check the tree and the values of its nodes, which every algorithm
+ * keeps in the same way. */
 static void
-tsls_hmm_check_state(const tsls_hmm_t *self)
+tsls_hmm_check_tree(const tsls_hmm_t *self)
 {
     int num_likelihoods = 0;
     int j;
@@ -866,13 +868,21 @@ tsls_hmm_check_state(const tsls_hmm_t *self)
                || self->tree[u].cache_stamp <= self->cache_stamp);
         if (self->likelihood[u].value < 0 && tsls_hmm_in_tree(self, u)
             && self->tree[u].cache_stamp == self->cache_stamp) {
-            /* A cached walk leads to the nearest ancestor with a likelihood */
+            /* A cached walk leads to the nearest ancestor with a
+             * likelihood, and every node between them has a cached walk
+             * too, so that giving one of them a likelihood clears the
+             * caches (see tsls_hmm_mark_listed) */
             v = self->tree[u].parent;
             while (self->likelihood[v].value < 0) {
+                assert(self->tree[v].cache_stamp == self->cache_stamp);
                 v = self->tree[v].parent;
             }
+            /* The nodes that the walk passes through on its way there,
+             * which have lost their likelihoods since it was cached, have
+             * cached walks themselves (see tsls_hmm_mark_unlisted) */
             a = self->tree[u].listed_ancestor;
             while (self->tree[a].cache_stamp != TSLS_LISTED_STAMP) {
+                assert(self->tree[a].cache_stamp == self->cache_stamp);
                 a = self->tree[a].listed_ancestor;
             }
             assert(a == v);
@@ -880,31 +890,39 @@ tsls_hmm_check_state(const tsls_hmm_t *self)
     }
     assert(num_likelihoods == self->num_likelihood_nodes);
     (void) num_likelihoods;
-    if (self->mode == MODE_VITERBI) {
-        /* A listed node's cost last changed at a site already processed,
-         * and its state gives its cost (cached in current) */
-        for (j = 0; j < self->num_likelihood_nodes; j++) {
-            u = self->likelihood_nodes[j];
-            assert(self->likelihood[u].site <= self->last_site);
-            assert(self->currents_stale
-                   || tsls_hmm_deferred_cost(
-                          self, self->likelihood[u].value, self->likelihood[u].site)
-                          == self->likelihood[u].current);
-        }
-        for (j = 1; j < self->ceiling_stack_size; j++) {
-            assert(self->ceiling_stack_site[j - 1] < self->ceiling_stack_site[j]);
-            assert(self->ceiling_stack_value[j - 1] < self->ceiling_stack_value[j]);
-        }
-    }
 }
 
-int
-tsls_hmm_print_state(tsls_hmm_t *self, FILE *out)
+/* Check what Viterbi keeps with the values of the nodes. */
+static void
+tsls_hmm_check_costs(const tsls_hmm_t *self)
 {
     int j;
     tsk_id_t u;
 
-    fprintf(out, "HMM state\n");
+    /* A listed node's cost last changed at a site already processed,
+     * and its state gives its cost (cached in current) */
+    for (j = 0; j < self->num_likelihood_nodes; j++) {
+        u = self->likelihood_nodes[j];
+        assert(self->likelihood[u].site <= self->last_site);
+        assert(self->currents_stale
+               || tsls_hmm_deferred_cost(
+                      self, self->likelihood[u].value, self->likelihood[u].site)
+                      == self->likelihood[u].current);
+    }
+    for (j = 1; j < self->ceiling_stack_size; j++) {
+        assert(self->ceiling_stack_site[j - 1] < self->ceiling_stack_site[j]);
+        assert(self->ceiling_stack_value[j - 1] < self->ceiling_stack_value[j]);
+    }
+    (void) u;
+}
+
+/* Print the tree and the values of its nodes. */
+static void
+tsls_hmm_print_tree(const tsls_hmm_t *self, FILE *out)
+{
+    int j;
+    tsk_id_t u;
+
     fprintf(out, "site\tposition\tnum_alleles\tancestral\n");
     for (j = 0; j < (int) self->num_sites; j++) {
         fprintf(out, "%d\t%f\t%d\t%d\n", j, self->sites_position[j],
@@ -921,6 +939,13 @@ tsls_hmm_print_state(tsls_hmm_t *self, FILE *out)
         u = self->likelihood_nodes[j];
         fprintf(out, "\t%d -> %f\n", u, self->likelihood[u].value);
     }
+}
+
+int
+tsls_hmm_print_state(tsls_hmm_t *self, FILE *out)
+{
+    fprintf(out, "HMM state\n");
+    tsls_hmm_print_tree(self, out);
     /* The traceback is only held during a Viterbi run, so there is none to
      * print between runs */
     tsls_blockalloc_print_state(&self->traceback_allocator, out);
@@ -1544,8 +1569,6 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp,
     tsk_id_t j, u;
     int k, num_left, num_isolated = 0;
 
-    /* The numbering is for one tree (see tsls_hmm_number_tree) */
-    self->tree_numbered = false;
     for (j = tp->out.start; j != tp->out.stop; j += direction) {
         tsls_hmm_remove_edge(self, out[j].parent, out[j].child, isolated, &num_isolated,
             recorder, num_below, children);
@@ -1634,8 +1657,6 @@ tsls_hmm_sample_left_node(tsls_hmm_t *self, int num_left)
     }
 }
 
-static void tsls_hmm_clear_numbering(tsls_hmm_t *self);
-
 /* Make every node a root with no cached walk. In Viterbi, every value is as
  * of the specified site, the one before the first of the run. The values
  * themselves are set once the tree is built. */
@@ -1684,15 +1705,13 @@ tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
         tsls_children_clear(children, N);
     }
     memset(self->num_children, 0, N * sizeof(*self->num_children));
+    /* Every node's cache stamp is now stale, whatever the HMM's stamp is */
     tsls_hmm_reset_nodes(self->tree, self->likelihood, N, root->site);
     if (num_below != NULL) {
         for (k = 0; k < N; k++) {
             num_below[k] = 1;
         }
     }
-    /* Every node's stamp is now stale, whatever the HMM's stamp is */
-    tsls_hmm_clear_numbering(self);
-    self->currents_stale = false;
     ret = seek_tree_position(tp, position);
     if (ret != 0) {
         goto out;
@@ -3265,6 +3284,11 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
          * tsls_hmm_compute_num_inheriting) */
         memset(self->touched, 0xff, self->num_nodes * sizeof(*self->touched));
     }
+    if (mode == MODE_VITERBI) {
+        /* The numbering is of a tree of the last run */
+        tsls_hmm_clear_numbering(self);
+        self->currents_stale = false;
+    }
     ret = tsls_hmm_init_sweep(
         self, &tp, position[first_site], &root, num_below, children);
     if (ret != 0) {
@@ -3301,10 +3325,15 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
                 tsls_hmm_best_left_node(self, num_left);
             }
             tsls_hmm_remove_left_nodes(self, num_left, recorder);
+            /* The numbering is for one tree (see tsls_hmm_number_tree) */
+            self->tree_numbered = false;
             new_tree = true;
         }
         if (self->flags & TSLS_EXTENDED_CHECKS) {
-            tsls_hmm_check_state(self);
+            tsls_hmm_check_tree(self);
+            if (mode == MODE_VITERBI) {
+                tsls_hmm_check_costs(self);
+            }
         }
         if (mode == MODE_VITERBI) {
             if (skip_dead && new_tree) {
