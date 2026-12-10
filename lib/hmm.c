@@ -1315,10 +1315,10 @@ tsls_hmm_remove_left_nodes(tsls_hmm_t *self)
 }
 
 static inline void
-tsls_hmm_update_num_below(tsls_hmm_t *self, tsk_id_t u, int64_t delta)
+tsls_hmm_update_num_below(
+    const tsls_hmm_t *self, int64_t *restrict num_below, tsk_id_t u, int64_t delta)
 {
-    tsls_node_t *restrict tree = self->tree;
-    int64_t *restrict num_below = self->num_below;
+    const tsls_node_t *restrict tree = self->tree;
 
     for (; u != NULL_NODE; u = tree[u].parent) {
         num_below[u] += delta;
@@ -1397,13 +1397,14 @@ tsls_hmm_unlink_child(tsls_hmm_t *self, tsk_id_t parent, tsk_id_t child)
  * tsls_hmm_update_tree). */
 static ALWAYS_INLINE void
 tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
-    tsk_id_t *restrict isolated, int *num_isolated, tsls_recorder_t *recorder)
+    tsk_id_t *restrict isolated, int *num_isolated, tsls_recorder_t *recorder,
+    int64_t *num_below)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     tsk_id_t a;
 
-    if (self->track_num_below) {
-        tsls_hmm_update_num_below(self, p, -self->num_below[c]);
+    if (num_below != NULL) {
+        tsls_hmm_update_num_below(self, num_below, p, -num_below[c]);
     }
     if (L[c].value == NULL_LIKELIHOOD) {
         /* c keeps the value (and in Viterbi the state) it inherited */
@@ -1441,10 +1442,11 @@ tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
  * those that can only recombine, and get the value that the transition
  * leaves as it is (see tsls_hmm_process_site_backward). If entering is
  * NULL the likelihoods are left alone, as when the first tree is built. The
- * values that change are recorded if there is a recorder. */
+ * values that change are recorded if there is a recorder, and the numbers
+ * of nodes below each node are kept up to date if num_below is not NULL. */
 static ALWAYS_INLINE void
 tsls_hmm_insert_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
-    const tsls_likelihood_t *entering, tsls_recorder_t *recorder)
+    const tsls_likelihood_t *entering, tsls_recorder_t *recorder, int64_t *num_below)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
 
@@ -1469,8 +1471,8 @@ tsls_hmm_insert_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
     }
     insert_edge(p, c, self->tree, self->num_children);
     self->tree[c].allelic_state = TSK_NULL;
-    if (self->track_num_below) {
-        tsls_hmm_update_num_below(self, p, self->num_below[c]);
+    if (num_below != NULL) {
+        tsls_hmm_update_num_below(self, num_below, p, num_below[c]);
     }
 }
 
@@ -1487,7 +1489,7 @@ tsls_sum_cost(double a, double b)
  * nodes that enter the tree are given the specified value. */
 static ALWAYS_INLINE void
 tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp,
-    const tsls_likelihood_t *entering, tsls_recorder_t *recorder)
+    const tsls_likelihood_t *entering, tsls_recorder_t *recorder, int64_t *num_below)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     const tsls_edge_t *restrict out = tsls_index_get_edges(self->index, tp->out.order);
@@ -1501,11 +1503,12 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp,
     /* The numbering is for one tree (see tsls_hmm_number_tree) */
     self->tree_numbered = false;
     for (j = tp->out.start; j != tp->out.stop; j += direction) {
-        tsls_hmm_remove_edge(
-            self, out[j].parent, out[j].child, isolated, &num_isolated, recorder);
+        tsls_hmm_remove_edge(self, out[j].parent, out[j].child, isolated, &num_isolated,
+            recorder, num_below);
     }
     for (j = tp->in.start; j != tp->in.stop; j += direction) {
-        tsls_hmm_insert_edge(self, in[j].parent, in[j].child, entering, recorder);
+        tsls_hmm_insert_edge(
+            self, in[j].parent, in[j].child, entering, recorder, num_below);
     }
     /* Nodes that are still isolated have left the tree. Nodes that were
      * isolated and then inserted again keep their likelihoods. We mark the
@@ -1555,10 +1558,12 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp,
 static void tsls_hmm_clear_numbering(tsls_hmm_t *self);
 
 /* Reset the HMM and build the tree containing the specified position,
- * giving each root the specified value. The tree position must be null. */
+ * giving each root the specified value. The tree position must be null.
+ * If num_below is not NULL it is set to the number of nodes below each
+ * node. */
 static int WARN_UNUSED
 tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
-    const tsls_likelihood_t *root)
+    const tsls_likelihood_t *root, int64_t *num_below)
 {
     int ret = 0;
     const size_t N = self->num_nodes;
@@ -1578,7 +1583,9 @@ tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
         self->tree[k].allelic_state = ROOT_ALLELE;
         self->tree[k].recombination_required = -1;
         self->tree[k].traceback_flag = -1;
-        self->num_below[k] = 1;
+        if (num_below != NULL) {
+            num_below[k] = 1;
+        }
         /* In Viterbi, every value is as of the site before the first */
         self->likelihood[k].site = root->site;
     }
@@ -1592,7 +1599,7 @@ tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
     in = tsls_index_get_edges(self->index, tp->in.order);
     for (j = tp->in.start; j != tp->in.stop; j += tp->direction) {
         if (seek_edge_covers(tp, &in[j], position)) {
-            tsls_hmm_insert_edge(self, in[j].parent, in[j].child, NULL, NULL);
+            tsls_hmm_insert_edge(self, in[j].parent, in[j].child, NULL, NULL, num_below);
         }
     }
     self->num_likelihood_nodes = 0;
@@ -3090,6 +3097,8 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     tsls_likelihood_t root, entering;
     /* Only Viterbi records the values that change, for its traceback */
     tsls_recorder_t *recorder = mode == MODE_VITERBI ? &self->recorder : NULL;
+    /* The others keep the number of nodes below each node, for their sums */
+    int64_t *num_below = mode == MODE_VITERBI ? NULL : self->num_below;
     bool valid, new_tree;
     int handled;
 
@@ -3112,7 +3121,6 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
             goto out;
         }
     }
-    self->track_num_below = mode != MODE_VITERBI;
     first_site = direction > 0 ? start : end - 1;
     /* Viterbi costs start at 0 as of the site before the first, and a node
      * is pruned if its value relative to the best is below prune (see
@@ -3141,7 +3149,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     root.ancestor = NULL_NODE;
     root.site = self->last_site;
     root.current = root.value;
-    ret = tsls_hmm_init_sweep(self, &tp, position[first_site], &root);
+    ret = tsls_hmm_init_sweep(self, &tp, position[first_site], &root, num_below);
     if (ret != 0) {
         goto out;
     }
@@ -3166,7 +3174,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
             /* In Viterbi, as of the last site */
             entering.site = self->last_site;
             entering.current = entering.value;
-            tsls_hmm_update_tree(self, &tp, &entering, recorder);
+            tsls_hmm_update_tree(self, &tp, &entering, recorder, num_below);
             new_tree = true;
         }
         if (self->flags & TSLS_EXTENDED_CHECKS) {

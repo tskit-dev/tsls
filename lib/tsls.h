@@ -312,7 +312,6 @@ typedef struct {
     /* The number of nodes in the subtree below each node, including itself.
      * Only maintained for the forward and backward algorithms. */
     int64_t *num_below;
-    bool track_num_below;
     /* The number of nodes in the tree that inherit each likelihood value. */
     int64_t *num_inheriting;
     int num_likelihood_nodes;
