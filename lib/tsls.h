@@ -247,10 +247,6 @@ typedef struct {
     int flags;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
-    /* The value that a node has when it enters the tree: one that can only
-     * be reached by a recombination, or in the backward algorithm of the
-     * conserving model, one that can only recombine */
-    double entering_value;
     /* The sum of the forward values of the nodes that have left the tree
      * since the last site, which the conserving model recombines */
     double left_total;

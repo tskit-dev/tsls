@@ -1419,30 +1419,31 @@ tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
     }
 }
 
-/* Insert the edge from p to c into the tree. Nodes entering the tree get
- * likelihood 0 (in Viterbi, infinite cost, as of the last site), and so
- * can only be reached by recombination. In the backward algorithm of the
- * conserving model they are the nodes that can only recombine, and get the
- * value that the transition leaves as it is (see
- * tsls_hmm_process_site_backward). */
+/* Insert the edge from p to c into the tree. A node that enters the tree
+ * is given the specified value: likelihood 0 (in Viterbi, infinite cost, as
+ * of the last site), so that it can only be reached by recombination. In
+ * the backward algorithm of the conserving model the nodes that enter are
+ * those that can only recombine, and get the value that the transition
+ * leaves as it is (see tsls_hmm_process_site_backward). If entering is
+ * NULL the likelihoods are left alone, as when the first tree is built. */
 static inline void
-tsls_hmm_insert_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c, bool update_likelihoods)
+tsls_hmm_insert_edge(
+    tsls_hmm_t *self, tsk_id_t p, tsk_id_t c, const tsls_likelihood_t *entering)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
-    const double entering = self->entering_value;
 
-    if (update_likelihoods) {
+    if (entering != NULL) {
         if (L[p].value == NOT_IN_TREE) {
             tsls_hmm_record(self, p);
-            tsls_hmm_add_likelihood(self, p, entering);
-            L[p].site = self->last_site;
-            L[p].current = entering;
+            tsls_hmm_add_likelihood(self, p, entering->value);
+            L[p].site = entering->site;
+            L[p].current = entering->current;
         }
         if (L[c].value == NOT_IN_TREE) {
             tsls_hmm_record(self, c);
-            tsls_hmm_add_likelihood(self, c, entering);
-            L[c].site = self->last_site;
-            L[c].current = entering;
+            tsls_hmm_add_likelihood(self, c, entering->value);
+            L[c].site = entering->site;
+            L[c].current = entering->current;
         }
         /* Otherwise the child was a root and keeps its likelihood */
         assert(L[c].value >= 0);
@@ -1466,9 +1467,11 @@ tsls_sum_cost(double a, double b)
 }
 
 /* Apply the edge removals and insertions recorded in the tree position,
- * which has just moved to the next tree in its direction of travel. */
+ * which has just moved to the next tree in its direction of travel. The
+ * nodes that enter the tree are given the specified value. */
 static void
-tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp)
+tsls_hmm_update_tree(
+    tsls_hmm_t *self, const tsk_tree_position_t *tp, const tsls_likelihood_t *entering)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     const tsls_edge_t *restrict out = tsls_index_get_edges(self->index, tp->out.order);
@@ -1485,7 +1488,7 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp)
         tsls_hmm_remove_edge(self, out[j].parent, out[j].child, isolated, &num_isolated);
     }
     for (j = tp->in.start; j != tp->in.stop; j += direction) {
-        tsls_hmm_insert_edge(self, in[j].parent, in[j].child, true);
+        tsls_hmm_insert_edge(self, in[j].parent, in[j].child, entering);
     }
     /* Nodes that are still isolated have left the tree. Nodes that were
      * isolated and then inserted again keep their likelihoods. We mark the
@@ -1535,11 +1538,10 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp)
 static void tsls_hmm_clear_numbering(tsls_hmm_t *self);
 
 /* Reset the HMM and build the tree containing the specified position,
- * giving each root the specified initial likelihood. The tree position must
- * be null. */
+ * giving each root the specified value. The tree position must be null. */
 static int WARN_UNUSED
-tsls_hmm_init_sweep(
-    tsls_hmm_t *self, tsk_tree_position_t *tp, double position, double initial_value)
+tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
+    const tsls_likelihood_t *root)
 {
     int ret = 0;
     const size_t N = self->num_nodes;
@@ -1561,7 +1563,7 @@ tsls_hmm_init_sweep(
         self->tree[k].traceback_flag = -1;
         self->num_below[k] = 1;
         /* In Viterbi, every value is as of the site before the first */
-        self->likelihood[k].site = self->last_site;
+        self->likelihood[k].site = root->site;
     }
     /* Every node's stamp is now stale, whatever the HMM's stamp is */
     tsls_hmm_clear_numbering(self);
@@ -1573,7 +1575,7 @@ tsls_hmm_init_sweep(
     in = tsls_index_get_edges(self->index, tp->in.order);
     for (j = tp->in.start; j != tp->in.stop; j += tp->direction) {
         if (seek_edge_covers(tp, &in[j], position)) {
-            tsls_hmm_insert_edge(self, in[j].parent, in[j].child, false);
+            tsls_hmm_insert_edge(self, in[j].parent, in[j].child, NULL);
         }
     }
     self->num_likelihood_nodes = 0;
@@ -1581,8 +1583,8 @@ tsls_hmm_init_sweep(
         if (self->tree[u].parent != NULL_NODE) {
             self->likelihood[u].value = NULL_LIKELIHOOD;
         } else if (self->num_children[u] > 0) {
-            tsls_hmm_add_likelihood(self, u, initial_value);
-            self->likelihood[u].current = initial_value;
+            tsls_hmm_add_likelihood(self, u, root->value);
+            self->likelihood[u].current = root->current;
         } else {
             self->likelihood[u].value = NOT_IN_TREE;
         }
@@ -2394,6 +2396,8 @@ typedef struct {
     /* The number of nodes that a recombination chooses among at site l */
     double n;
     double normalisation_factor;
+    /* The value of a node that enters the tree before site l - 1 */
+    double entering_value;
 } backward_transition_t;
 
 static int WARN_UNUSED
@@ -2448,7 +2452,7 @@ tsls_hmm_process_site_backward(tsls_hmm_t *self, const tsk_id_t site,
         /* A node that enters the tree before the next site to the left
          * can only recombine into this one. The transition takes x to
          * (1 - rho) x + rho total / n, which is total / n when x is. */
-        self->entering_value = transition->total / transition->n;
+        transition->entering_value = transition->total / transition->n;
     }
     tsls_hmm_coalesce_likelihoods(self);
 out:
@@ -3074,13 +3078,17 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     const bool skip_dead = output == NULL;
     tsk_id_t site, first_site;
     double previous_total = -1;
+    /* The values of the roots of the first tree, and of a node that enters
+     * the tree: one that can only be reached by a recombination */
+    tsls_likelihood_t root, entering;
     bool valid, new_tree;
     int handled;
 
     tsk_tree_position_init(&tp, self->tree_sequence, 0);
     self->mode = mode;
-    self->entering_value
+    entering.value
         = mode == MODE_VITERBI || self->sample_predecessor != NULL ? INFINITY : 0;
+    entering.ancestor = NULL_NODE;
     self->left_total = 0;
     self->track_left = mode == MODE_VITERBI && tsls_model_is_conserving(self->model);
     self->left_cost = INFINITY;
@@ -3116,16 +3124,20 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     tsls_hmm_next_stamp(self);
     /* The forward algorithm starts from the uniform distribution over the
      * nodes and the backward from 1. */
-    double initial = mode == MODE_VITERBI ? 0 : 1;
+    root.value = mode == MODE_VITERBI ? 0 : 1;
     if (mode == MODE_FORWARD) {
         double n = tsls_model_num_nodes(self->index, self->model, first_site);
-        initial = self->sample_predecessor == NULL ? 1 / n : log(n);
+        root.value = self->sample_predecessor == NULL ? 1 / n : log(n);
     }
-    ret = tsls_hmm_init_sweep(self, &tp, position[first_site], initial);
+    root.ancestor = NULL_NODE;
+    root.site = self->last_site;
+    root.current = root.value;
+    ret = tsls_hmm_init_sweep(self, &tp, position[first_site], &root);
     if (ret != 0) {
         goto out;
     }
     transition.pending = false;
+    transition.entering_value = 0;
     new_tree = true;
 
     for (site = first_site; start <= site && site < end; site += direction) {
@@ -3139,7 +3151,13 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
                                   : tsk_tree_position_prev(&tp);
             assert(valid);
             (void) valid;
-            tsls_hmm_update_tree(self, &tp);
+            if (mode == MODE_BACKWARD) {
+                entering.value = transition.entering_value;
+            }
+            /* In Viterbi, as of the last site */
+            entering.site = self->last_site;
+            entering.current = entering.value;
+            tsls_hmm_update_tree(self, &tp, &entering);
             new_tree = true;
         }
         if (self->flags & TSLS_EXTENDED_CHECKS) {
