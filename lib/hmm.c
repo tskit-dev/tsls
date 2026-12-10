@@ -1043,8 +1043,9 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int model, int flags
     self->traceback_flags_tmp
         = tsls_large_alloc((N + 1) * sizeof(*self->traceback_flags_tmp));
     /* Each node is recorded at most once in each part of a site's delta */
-    self->delta_buffer = tsls_large_alloc((2 * N + 2) * sizeof(*self->delta_buffer));
-    self->stamp = tsls_large_alloc((N + 1) * sizeof(*self->stamp));
+    self->recorder.entries
+        = tsls_large_alloc((2 * N + 2) * sizeof(*self->recorder.entries));
+    self->recorder.stamp = tsls_large_alloc((N + 1) * sizeof(*self->recorder.stamp));
     self->switch_cost = malloc((self->num_sites + 1) * sizeof(double));
     self->forced_cost = malloc((self->num_sites + 1) * sizeof(double));
     self->forced_source = malloc((self->num_sites + 1) * sizeof(tsk_id_t));
@@ -1072,10 +1073,10 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int model, int flags
         || self->num_below == NULL || self->num_inheriting == NULL
         || self->likelihood_nodes == NULL || self->likelihood_nodes_tmp == NULL
         || self->values_tmp == NULL || self->traceback_flags_tmp == NULL
-        || self->delta_buffer == NULL || self->stamp == NULL || self->switch_cost == NULL
-        || self->match_cost == NULL || self->mismatch_cost == NULL
-        || self->emission_base == NULL || self->stay_cost == NULL
-        || self->ceiling == NULL || self->ceiling_pse == NULL
+        || self->recorder.entries == NULL || self->recorder.stamp == NULL
+        || self->switch_cost == NULL || self->match_cost == NULL
+        || self->mismatch_cost == NULL || self->emission_base == NULL
+        || self->stay_cost == NULL || self->ceiling == NULL || self->ceiling_pse == NULL
         || self->ceiling_stack_site == NULL || self->ceiling_stack_value == NULL
         || self->preorder == NULL || self->subtree_end == NULL
         || self->preorder_node == NULL || self->numbered == NULL
@@ -1100,8 +1101,9 @@ tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int model, int flags
     }
     memset(self->max_likelihood_node, 0xff, self->num_sites * sizeof(tsk_id_t));
     memset(self->preorder, 0xff, (N + 1) * sizeof(*self->preorder));
-    memset(self->stamp, 0, (N + 1) * sizeof(*self->stamp));
-    self->current_stamp = 1;
+    memset(self->recorder.stamp, 0, (N + 1) * sizeof(*self->recorder.stamp));
+    self->recorder.current_stamp = 1;
+    self->recorder.num_nodes = N;
     self->cache_stamp = 1;
 out:
     return ret;
@@ -1119,8 +1121,8 @@ tsls_hmm_free(tsls_hmm_t *self)
     tsls_large_free_array(self->likelihood_nodes_tmp, self->num_nodes);
     tsls_large_free_array(self->values_tmp, self->num_nodes);
     tsls_large_free_array(self->traceback_flags_tmp, self->num_nodes);
-    tsls_large_free_array(self->delta_buffer, 2 * self->num_nodes + 1);
-    tsls_large_free_array(self->stamp, self->num_nodes);
+    tsls_large_free_array(self->recorder.entries, 2 * self->num_nodes + 1);
+    tsls_large_free_array(self->recorder.stamp, self->num_nodes);
     tsls_safe_free(self->switch_cost);
     tsls_safe_free(self->forced_cost);
     tsls_safe_free(self->forced_source);
@@ -1254,30 +1256,43 @@ tsls_hmm_add_likelihood(tsls_hmm_t *self, tsk_id_t u, double value)
  * the site's traceback delta (see tsls_traceback_delta_t): whether it is listed,
  * its cost and the site of its last change. */
 static inline void
-tsls_hmm_record_state(
-    tsls_hmm_t *self, tsk_id_t u, bool listed, double cost, int32_t site)
+tsls_recorder_record_state(
+    tsls_recorder_t *self, tsk_id_t u, bool listed, double cost, int32_t site)
 {
     tsls_traceback_entry_t *entry;
 
     if (self->stamp[u] != self->current_stamp) {
         self->stamp[u] = self->current_stamp;
-        entry = &self->delta_buffer[self->delta_size];
-        self->delta_size++;
+        entry = &self->entries[self->size];
+        self->size++;
         entry->node = (uint32_t) u | (listed ? TSLS_DELTA_LISTED : 0);
         entry->site = site;
         entry->cost = cost;
     }
 }
 
-/* Record u's current state before it changes, in Viterbi. */
-static inline void
-tsls_hmm_record(tsls_hmm_t *self, tsk_id_t u)
+/* Record u's current state before it changes, if there is a recorder: only
+ * Viterbi has one. */
+static ALWAYS_INLINE void
+tsls_hmm_record(const tsls_hmm_t *self, tsls_recorder_t *recorder, tsk_id_t u)
 {
     const tsls_likelihood_t *L = &self->likelihood[u];
 
-    if (self->mode == MODE_VITERBI) {
-        tsls_hmm_record_state(self, u, L->value >= 0, L->value, L->site);
+    if (recorder != NULL) {
+        tsls_recorder_record_state(recorder, u, L->value >= 0, L->value, L->site);
     }
+}
+
+/* Start a new part of the traceback delta being recorded: each node is
+ * recorded at most once per part. */
+static inline void
+tsls_recorder_next_stamp(tsls_recorder_t *self)
+{
+    if (self->current_stamp == UINT32_MAX) {
+        memset(self->stamp, 0, (self->num_nodes + 1) * sizeof(*self->stamp));
+        self->current_stamp = 0;
+    }
+    self->current_stamp++;
 }
 
 /* Remove the nodes that have left the tree (whose likelihood is
@@ -1380,9 +1395,9 @@ tsls_hmm_unlink_child(tsls_hmm_t *self, tsk_id_t parent, tsk_id_t child)
  * added to the isolated list; they only leave the tree if they are still
  * isolated after all the edges at this position have been inserted (see
  * tsls_hmm_update_tree). */
-static inline void
+static ALWAYS_INLINE void
 tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
-    tsk_id_t *restrict isolated, int *num_isolated)
+    tsk_id_t *restrict isolated, int *num_isolated, tsls_recorder_t *recorder)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     tsk_id_t a;
@@ -1393,7 +1408,7 @@ tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
     if (L[c].value == NULL_LIKELIHOOD) {
         /* c keeps the value (and in Viterbi the state) it inherited */
         a = tsls_hmm_find_listed(self, p);
-        tsls_hmm_record(self, c);
+        tsls_hmm_record(self, recorder, c);
         tsls_hmm_add_likelihood(self, c, L[a].value);
         L[c].site = L[a].site;
         L[c].current = L[a].current;
@@ -1425,22 +1440,23 @@ tsls_hmm_remove_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
  * the backward algorithm of the conserving model the nodes that enter are
  * those that can only recombine, and get the value that the transition
  * leaves as it is (see tsls_hmm_process_site_backward). If entering is
- * NULL the likelihoods are left alone, as when the first tree is built. */
-static inline void
-tsls_hmm_insert_edge(
-    tsls_hmm_t *self, tsk_id_t p, tsk_id_t c, const tsls_likelihood_t *entering)
+ * NULL the likelihoods are left alone, as when the first tree is built. The
+ * values that change are recorded if there is a recorder. */
+static ALWAYS_INLINE void
+tsls_hmm_insert_edge(tsls_hmm_t *self, tsk_id_t p, tsk_id_t c,
+    const tsls_likelihood_t *entering, tsls_recorder_t *recorder)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
 
     if (entering != NULL) {
         if (L[p].value == NOT_IN_TREE) {
-            tsls_hmm_record(self, p);
+            tsls_hmm_record(self, recorder, p);
             tsls_hmm_add_likelihood(self, p, entering->value);
             L[p].site = entering->site;
             L[p].current = entering->current;
         }
         if (L[c].value == NOT_IN_TREE) {
-            tsls_hmm_record(self, c);
+            tsls_hmm_record(self, recorder, c);
             tsls_hmm_add_likelihood(self, c, entering->value);
             L[c].site = entering->site;
             L[c].current = entering->current;
@@ -1469,9 +1485,9 @@ tsls_sum_cost(double a, double b)
 /* Apply the edge removals and insertions recorded in the tree position,
  * which has just moved to the next tree in its direction of travel. The
  * nodes that enter the tree are given the specified value. */
-static void
-tsls_hmm_update_tree(
-    tsls_hmm_t *self, const tsk_tree_position_t *tp, const tsls_likelihood_t *entering)
+static ALWAYS_INLINE void
+tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp,
+    const tsls_likelihood_t *entering, tsls_recorder_t *recorder)
 {
     tsls_likelihood_t *restrict L = self->likelihood;
     const tsls_edge_t *restrict out = tsls_index_get_edges(self->index, tp->out.order);
@@ -1485,10 +1501,11 @@ tsls_hmm_update_tree(
     /* The numbering is for one tree (see tsls_hmm_number_tree) */
     self->tree_numbered = false;
     for (j = tp->out.start; j != tp->out.stop; j += direction) {
-        tsls_hmm_remove_edge(self, out[j].parent, out[j].child, isolated, &num_isolated);
+        tsls_hmm_remove_edge(
+            self, out[j].parent, out[j].child, isolated, &num_isolated, recorder);
     }
     for (j = tp->in.start; j != tp->in.stop; j += direction) {
-        tsls_hmm_insert_edge(self, in[j].parent, in[j].child, entering);
+        tsls_hmm_insert_edge(self, in[j].parent, in[j].child, entering, recorder);
     }
     /* Nodes that are still isolated have left the tree. Nodes that were
      * isolated and then inserted again keep their likelihoods. We mark the
@@ -1499,7 +1516,7 @@ tsls_hmm_update_tree(
         u = isolated[k];
         if (!tsls_hmm_in_tree(self, u)) {
             /* An isolated node has no descendants, so no walk ends here */
-            tsls_hmm_record(self, u);
+            tsls_hmm_record(self, recorder, u);
             if (self->sample_predecessor != NULL) {
                 /* A weighted reservoir of departing nodes. Nodes that enter
                  * and leave again between sites have zero weight. */
@@ -1575,7 +1592,7 @@ tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
     in = tsls_index_get_edges(self->index, tp->in.order);
     for (j = tp->in.start; j != tp->in.stop; j += tp->direction) {
         if (seek_edge_covers(tp, &in[j], position)) {
-            tsls_hmm_insert_edge(self, in[j].parent, in[j].child, NULL);
+            tsls_hmm_insert_edge(self, in[j].parent, in[j].child, NULL, NULL);
         }
     }
     self->num_likelihood_nodes = 0;
@@ -1683,7 +1700,8 @@ tsls_hmm_insert_mutation_costs(tsls_hmm_t *self, const tsk_id_t site)
             /* Walk from the parent, so that the node's own cache (if any)
              * is seen when it's marked (see tsls_hmm_mark_listed) */
             a = tsls_hmm_find_listed(self, tree[node].parent);
-            tsls_hmm_record_state(self, node, false, L[a].value, L[a].site);
+            tsls_recorder_record_state(
+                &self->recorder, node, false, L[a].value, L[a].site);
             tsls_hmm_add_likelihood(self, node, L[a].value);
             L[node].site = L[a].site;
             L[node].current = L[a].current;
@@ -1779,7 +1797,7 @@ tsls_hmm_coalesce_listed_likelihoods(tsls_hmm_t *self)
     }
     for (j = 0; j < num_removed; j++) {
         u = removed[j];
-        tsls_hmm_record(self, u);
+        tsls_hmm_record(self, &self->recorder, u);
         L[u].value = NULL_LIKELIHOOD;
         tsls_hmm_mark_unlisted(self, u, L[u].ancestor);
     }
@@ -1913,10 +1931,10 @@ tsls_hmm_store_traceback(tsls_hmm_t *self, const tsk_id_t site)
     int ret = 0;
     tsls_traceback_delta_t *restrict delta = &self->traceback[site];
     const tsls_likelihood_t *restrict L = self->likelihood;
-    tsls_traceback_entry_t *restrict entries = self->delta_buffer;
+    tsls_traceback_entry_t *restrict entries = self->recorder.entries;
     int j, size;
 
-    uint32_t *restrict stamp = self->stamp;
+    uint32_t *restrict stamp = self->recorder.stamp;
     int num_transition;
     tsk_id_t u;
 
@@ -1927,7 +1945,7 @@ tsls_hmm_store_traceback(tsls_hmm_t *self, const tsk_id_t site)
      * node coalesced straight away. Such nodes with transition entries are
      * marked with stamp 0, which no part uses. */
     num_transition = 0;
-    for (j = 0; j < self->delta_num_transition; j++) {
+    for (j = 0; j < self->recorder.num_transition; j++) {
         u = (tsk_id_t) (entries[j].node & ~TSLS_DELTA_LISTED);
         if (!(entries[j].node & TSLS_DELTA_LISTED) && L[u].value < 0) {
             stamp[u] = 0;
@@ -1937,7 +1955,7 @@ tsls_hmm_store_traceback(tsls_hmm_t *self, const tsk_id_t site)
         }
     }
     size = num_transition;
-    for (j = self->delta_num_transition; j < self->delta_size; j++) {
+    for (j = self->recorder.num_transition; j < self->recorder.size; j++) {
         u = (tsk_id_t) (entries[j].node & ~TSLS_DELTA_LISTED);
         if (stamp[u] != 0
             && ((entries[j].node & TSLS_DELTA_LISTED) || L[u].value >= 0)) {
@@ -1955,13 +1973,13 @@ tsls_hmm_store_traceback(tsls_hmm_t *self, const tsk_id_t site)
             ret = TSLS_ERR_NO_MEMORY;
             goto out;
         }
-        memcpy(delta->entries, self->delta_buffer,
+        memcpy(delta->entries, self->recorder.entries,
             (size_t) size * sizeof(tsls_traceback_entry_t));
     }
     self->total_traceback_size += (size_t) self->num_likelihood_nodes;
     self->total_delta_size += (size_t) size;
-    self->delta_size = 0;
-    self->delta_num_transition = 0;
+    self->recorder.size = 0;
+    self->recorder.num_transition = 0;
 out:
     return ret;
 }
@@ -2136,7 +2154,7 @@ tsls_hmm_process_site_viterbi_dense(tsls_hmm_t *self, const tsk_id_t site,
          * so it only changes if the node doesn't just match: a node can
          * also mismatch back to the same cost. */
         if (cost != matched) {
-            tsls_hmm_record(self, u);
+            tsls_hmm_record(self, &self->recorder, u);
             L[u].value = cost;
             L[u].site = site;
         }
@@ -2807,7 +2825,7 @@ tsls_hmm_unlist_numbered(tsls_hmm_t *self, tsk_id_t u, tsk_id_t ancestor)
     const int j = self->list_position[u];
     const tsk_id_t last = L_nodes[self->num_likelihood_nodes - 1];
 
-    tsls_hmm_record(self, u);
+    tsls_hmm_record(self, &self->recorder, u);
     L_nodes[j] = last;
     self->list_position[last] = j;
     self->num_likelihood_nodes--;
@@ -2980,7 +2998,8 @@ tsls_hmm_process_site_viterbi_sparse(
                      * tsls_hmm_equivalent_costs), so it needs no state */
                     continue;
                 }
-                tsls_hmm_record_state(self, m, false, L[a].value, L[a].site);
+                tsls_recorder_record_state(
+                    &self->recorder, m, false, L[a].value, L[a].site);
                 self->list_position[m] = self->num_likelihood_nodes;
                 tsls_hmm_add_likelihood(self, m, L[a].value);
                 L[m].site = L[a].site;
@@ -3020,7 +3039,7 @@ tsls_hmm_process_site_viterbi_sparse(
                         cost = floor;
                     }
                     cost = TSK_MIN(cost, floor);
-                    tsls_hmm_record(self, u);
+                    tsls_hmm_record(self, &self->recorder, u);
                     L[u].value = cost;
                     L[u].site = site;
                     L[u].current = cost;
@@ -3051,18 +3070,6 @@ out:
     return ret;
 }
 
-/* Start a new part of the traceback delta being recorded: each node is
- * recorded at most once per part. */
-static inline void
-tsls_hmm_next_stamp(tsls_hmm_t *self)
-{
-    if (self->current_stamp == UINT32_MAX) {
-        memset(self->stamp, 0, (self->num_nodes + 1) * sizeof(*self->stamp));
-        self->current_stamp = 0;
-    }
-    self->current_stamp++;
-}
-
 static int WARN_UNUSED
 tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     const tsls_allele_t *haplotype, const double *forward_normalisation_factor,
@@ -3081,6 +3088,8 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     /* The values of the roots of the first tree, and of a node that enters
      * the tree: one that can only be reached by a recombination */
     tsls_likelihood_t root, entering;
+    /* Only Viterbi records the values that change, for its traceback */
+    tsls_recorder_t *recorder = mode == MODE_VITERBI ? &self->recorder : NULL;
     bool valid, new_tree;
     int handled;
 
@@ -3117,11 +3126,11 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
     self->best_cost = 0;
     self->dead_cost = INFINITY;
     self->ceiling_stack_size = 0;
-    self->delta_size = 0;
-    self->delta_num_transition = 0;
+    self->recorder.size = 0;
+    self->recorder.num_transition = 0;
     self->prune_cost = prune > 0 ? -log(prune) : INFINITY;
     self->floor_cost = -log(DBL_MIN);
-    tsls_hmm_next_stamp(self);
+    tsls_recorder_next_stamp(&self->recorder);
     /* The forward algorithm starts from the uniform distribution over the
      * nodes and the backward from 1. */
     root.value = mode == MODE_VITERBI ? 0 : 1;
@@ -3157,7 +3166,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
             /* In Viterbi, as of the last site */
             entering.site = self->last_site;
             entering.current = entering.value;
-            tsls_hmm_update_tree(self, &tp, &entering);
+            tsls_hmm_update_tree(self, &tp, &entering, recorder);
             new_tree = true;
         }
         if (self->flags & TSLS_EXTENDED_CHECKS) {
@@ -3182,8 +3191,8 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
             }
             new_tree = false;
             /* The changes from here on are the site's own */
-            self->delta_num_transition = self->delta_size;
-            tsls_hmm_next_stamp(self);
+            self->recorder.num_transition = self->recorder.size;
+            tsls_recorder_next_stamp(&self->recorder);
             handled = 0;
             if (self->tree_numbered) {
                 handled
@@ -3202,7 +3211,7 @@ tsls_hmm_run(tsls_hmm_t *self, int mode, tsk_id_t start, tsk_id_t end,
                     self->num_prev_touched = 0;
                 }
             }
-            tsls_hmm_next_stamp(self);
+            tsls_recorder_next_stamp(&self->recorder);
             self->left_cost = INFINITY;
             self->left_node = NULL_NODE;
         } else if (self->sample_predecessor != NULL) {

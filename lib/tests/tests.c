@@ -3235,14 +3235,14 @@ test_stamp_wraparound(void)
     for (j = 0; j < NUM_HMMS; j++) {
         hmm = &fixture.hmm[j];
         run_viterbi(hmm, &params, 0, end, h, &expected);
-        CU_ASSERT(hmm->current_stamp < UINT32_MAX / 2);
+        CU_ASSERT(hmm->recorder.current_stamp < UINT32_MAX / 2);
         CU_ASSERT(hmm->cache_stamp < TSLS_LISTED_STAMP / 2);
 
-        hmm->current_stamp = UINT32_MAX - 2;
+        hmm->recorder.current_stamp = UINT32_MAX - 2;
         hmm->cache_stamp = TSLS_LISTED_STAMP - 1;
         run_viterbi(hmm, &params, 0, end, h, &result);
         verify_results_equal(&result, &expected);
-        CU_ASSERT(hmm->current_stamp < UINT32_MAX / 2);
+        CU_ASSERT(hmm->recorder.current_stamp < UINT32_MAX / 2);
         CU_ASSERT(hmm->cache_stamp < TSLS_LISTED_STAMP / 2);
     }
     /* The walks are cached in the forward and backward algorithms too */

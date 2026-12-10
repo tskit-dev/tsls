@@ -96,6 +96,21 @@ typedef struct {
     tsls_traceback_entry_t *entries;
 } tsls_traceback_delta_t;
 
+/* The states of the nodes before they changed at the current site of a
+ * Viterbi run, which become the site's traceback delta (see
+ * tsls_traceback_delta_t): the first num_transition entries are those of
+ * the tree transitions before the site. A node is recorded at most once in
+ * each part, which its stamp tells: a node whose stamp is current_stamp is
+ * in the part being recorded. No part has the stamp 0. */
+typedef struct {
+    tsls_traceback_entry_t *entries;
+    int size;
+    int num_transition;
+    uint32_t *stamp;
+    uint32_t current_stamp;
+    size_t num_nodes;
+} tsls_recorder_t;
+
 /* The compressed output of the forward and backward algorithms. At each
  * site we store a list of (node, value) pairs: the value for a node in the
  * tree is the value of its nearest ancestor (including itself) in this list.
@@ -344,14 +359,8 @@ typedef struct {
     int32_t *ceiling_stack_site;
     double *ceiling_stack_value;
     int ceiling_stack_size;
-    /* The changes at the current site, recorded for the traceback delta
-     * (see tsls_traceback_delta_t), with a per-node stamp so that each node is
-     * recorded at most once in each part. */
-    tsls_traceback_entry_t *delta_buffer;
-    int delta_size;
-    int delta_num_transition;
-    uint32_t *stamp;
-    uint32_t current_stamp;
+    /* The changes at the current site, for its traceback delta */
+    tsls_recorder_t recorder;
     /* Sparse Viterbi sites (see tsls_hmm_number_tree and
      * tsls_hmm_process_site_viterbi_sparse). A tree is numbered if it has at
      * least sparse_min_sites sites left. Then preorder[u] is the position of
