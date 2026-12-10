@@ -4,10 +4,10 @@ Count the instructions tsls executes on the tsinfer workloads.
 ``run`` matches the first queries of a workload. ``measure`` runs ``run``
 under callgrind for each workload, with collection limited to tsls's
 Viterbi call, so that the counts are deterministic and leave out setup
-(loading the data and building the HMM). Setup also runs uninstrumented,
-which makes it many times faster. It prints a markdown table of total
-instructions (Ir) for each workload, and, if a baseline directory of
-earlier counts is given, the ratio to them.
+(loading the data and building the tsls.Index and the tsls.Viterbi). Setup
+also runs uninstrumented, which makes it many times faster. It prints a
+markdown table of total instructions (Ir) for each workload, and, if a
+baseline directory of earlier counts is given, the ratio to them.
 
 The workloads are sized so that measuring takes a few minutes.
 """

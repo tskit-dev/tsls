@@ -139,8 +139,8 @@ class Index(_tsls.Index):
     The read-only data that the HMM needs from a tskit tree sequence: a copy
     of the tree sequence in the form the HMM reads, with its alleles encoded
     as integers. An Index does not change after it is built, so it can be
-    shared between HMMs, including HMMs in different threads, and is then
-    only built once.
+    shared between the objects that run the algorithms, including those in
+    different threads, and is then only built once.
 
     By default the alleles are numbered at each site as tskit does: the
     ancestral state is 0 and derived states are numbered from 1 in order of
@@ -208,8 +208,8 @@ class Index(_tsls.Index):
 class CompressedMatrix:
     """
     The values computed by the Viterbi, forward or backward algorithm:
-    :meth:`tsls.Hmm.forward_matrix` and :meth:`tsls.Hmm.backward_matrix`
-    return one, and :meth:`tsls.Hmm.viterbi_matrix` returns one as the
+    :meth:`tsls.Forward.run` and :meth:`tsls.Backward.run`
+    return one, and :meth:`tsls.Viterbi.run_matrix` returns one as the
     ``matrix`` of its :class:`tsls.ViterbiMatch`. At each site it stores a
     list of (node, value) pairs, and the value of a node in the tree is the
     value of its nearest ancestor (including itself) in this list.
@@ -311,7 +311,8 @@ class CompressedMatrix:
         return D
 
 
-# The statistics of a Viterbi run that a ViterbiMatch copies from its Hmm.
+# The statistics of a Viterbi run, in the order that _tsls.Viterbi returns
+# them, which are attributes of the ViterbiMatch.
 _VITERBI_STATISTICS = [
     "mean_traceback_size",
     "mean_num_values",
@@ -325,7 +326,7 @@ _VITERBI_STATISTICS = [
 class ViterbiMatch:
     """
     The result of the Viterbi algorithm on a haplotype, as
-    :meth:`tsls.Hmm.viterbi` and :meth:`tsls.Hmm.viterbi_matrix` return it:
+    :meth:`tsls.Viterbi.run` and :meth:`tsls.Viterbi.run_matrix` return it:
     the copying path, the haplotype it gives, and statistics of the run.
 
     The path covers ``[x, y)``, where x is the position of site ``start``
@@ -356,7 +357,7 @@ class ViterbiMatch:
     - ``matched_haplotype``: the haplotype of the path, with
       :data:`tsls.MISSING_DATA` at the sites outside ``[start, end)``.
     - ``start``, ``end``: the sites matched, ``[start, end)``.
-    - ``matrix``: from :meth:`tsls.Hmm.viterbi_matrix`, the
+    - ``matrix``: from :meth:`tsls.Viterbi.run_matrix`, the
       :class:`tsls.CompressedMatrix` of the values stored in the traceback.
       Otherwise None.
     - ``mean_traceback_size``: the number of nodes with a value of their
@@ -401,7 +402,7 @@ class ViterbiMatch:
 
 class SampledPath:
     """
-    A copying path drawn by :meth:`tsls.Hmm.sample_path`. The arrays
+    A copying path drawn by :meth:`tsls.Sampler.run`. The arrays
     ``left``, ``right`` and ``parent`` list its segments from right to left.
     A segment copies its parent over ``[left, right)``, with the same
     coordinate convention as :class:`tsls.ViterbiMatch`.
@@ -409,7 +410,7 @@ class SampledPath:
     :data:`tsls.MISSING_DATA` outside the site window ``[start, end)``.
     ``log_likelihood`` is the log of the sum of the copying-path weights
     over that window. Sampling computes it in log space. For the same
-    sites it can differ from :meth:`tsls.Hmm.forward_matrix` when that
+    sites it can differ from :meth:`tsls.Forward.run` when that
     method floors zero or very small forward values.
     """
 
@@ -454,23 +455,27 @@ def _site_rate(rate, num_sites):
     return rate
 
 
-class Hmm(_tsls.Hmm):
+def _check_index(index):
+    if not isinstance(index, Index):
+        raise TypeError("index must be a tsls.Index")
+
+
+class Viterbi(_tsls.Viterbi):
     """
-    The Li and Stephens HMM for matching haplotypes against a tree sequence,
-    with the Viterbi, forward and backward algorithms.
+    The Viterbi algorithm of the Li and Stephens HMM, which finds a most
+    likely copying path for a haplotype through the nodes of a tree
+    sequence.
 
     Each run takes an int8 haplotype array with one entry per site. Each
     entry is an allele index or :data:`tsls.MISSING_DATA`. Recombination and
     mismatch can each be a scalar or an array with one entry per site. Mismatch
     gives the probability of each particular alternative allele.
 
-    The values of the nodes at a site are scaled, by the largest in Viterbi
-    and by their sum in the forward and backward algorithms. A value that
-    would be less than the smallest positive normal float64 is set to it,
-    so that no value underflows to zero. Posterior sampling uses log
-    weights and preserves zero-probability transitions and emissions.
+    The values of the nodes at a site are scaled by the largest. A value
+    that would be less than the smallest positive normal float64 is set to
+    it, so that no value underflows to zero.
 
-    Viterbi can be made faster with a ``prune_threshold``: at each site,
+    A run can be made faster with a ``prune_threshold``: at each site,
     the nodes whose values are below it are no longer followed. A path
     whose likelihood is at least the threshold times that of the best path
     is never lost, so that the result is exact whenever the best path is
@@ -479,8 +484,8 @@ class Hmm(_tsls.Hmm):
     :ref:`sec_pruning` for a worked example, and
     :ref:`sec_likelihood_model` for the details.
 
-    Reuse an Hmm across runs in one thread. For concurrent runs, share the
-    :class:`tsls.Index` and create one Hmm per thread, or use
+    Reuse a Viterbi across runs in one thread. For concurrent runs, share
+    the :class:`tsls.Index` and create one Viterbi per thread, or use
     :class:`tsls.MatchingManager`.
 
     :param tsls.Index index: The index of the tree sequence to match
@@ -494,22 +499,21 @@ class Hmm(_tsls.Hmm):
         certain, so that no probability is lost. See
         :ref:`sec_likelihood_model`.
 
-    The attributes of an Hmm are:
+    The attributes of a Viterbi are:
 
     - ``index``: the :class:`tsls.Index`.
     - ``model``: the name of the likelihood model.
-    - ``total_memory``: the memory held for the Viterbi traceback, in bytes.
-      This grows to what the largest run needed, and is kept for the runs
-      after it. The rest of the working memory is not counted: it is in
+    - ``total_memory``: the memory held for the traceback, in bytes. This
+      grows to what the largest run needed, and is kept for the runs after
+      it. The rest of the working memory is not counted: it is in
       proportion to the number of nodes, and does not change.
     """
 
     def __init__(self, index, *, model="all_nodes", extended_checks=False):
         # extended_checks is for the tests of tsls, and can change at any
-        # time: it checks the internal state as the algorithms run, which
+        # time: it checks the internal state as the algorithm runs, which
         # is slow.
-        if not isinstance(index, Index):
-            raise TypeError("index must be a tsls.Index")
+        _check_index(index)
         self.index = index
         self.model = model
         super().__init__(
@@ -518,14 +522,14 @@ class Hmm(_tsls.Hmm):
 
     def _viterbi_match(self, result, start, end):
         """
-        Return the ViterbiMatch for the result of the Viterbi run that has
-        just finished on the sites [start, end).
+        Return the ViterbiMatch for the result of a run on the sites
+        [start, end).
         """
         path_len, left, right, parent, matched, left_min, left_max = result[:7]
+        statistics = dict(zip(_VITERBI_STATISTICS, result[7]))
         matrix = None
-        if len(result) > 7:
-            matrix = CompressedMatrix(self.index.ts, *result[7])
-        statistics = {name: getattr(self, name) for name in _VITERBI_STATISTICS}
+        if len(result) > 8:
+            matrix = CompressedMatrix(self.index.ts, *result[8])
         return ViterbiMatch(
             left[:path_len],
             right[:path_len],
@@ -539,7 +543,7 @@ class Hmm(_tsls.Hmm):
             **statistics,
         )
 
-    def viterbi(
+    def run(
         self,
         h,
         recombination,
@@ -567,7 +571,7 @@ class Hmm(_tsls.Hmm):
             number of sites.
         :param float prune_threshold: Stop following the nodes whose values
             are below this, as a fraction of the value of the best node at
-            the site. See :class:`tsls.Hmm`. The default is 0, which
+            the site. See :class:`tsls.Viterbi`. The default is 0, which
             follows every node.
         :param int sparse_min_sites: Tune when to use sparse processing. A site
             where few nodes change can be processed sparsely, without
@@ -594,7 +598,7 @@ class Hmm(_tsls.Hmm):
             options["prune_threshold"] = prune_threshold
         if sparse_min_sites is not None:
             options["sparse_min_sites"] = sparse_min_sites
-        result = super().viterbi(
+        result = super().run(
             h,
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),
@@ -604,7 +608,7 @@ class Hmm(_tsls.Hmm):
         )
         return self._viterbi_match(result, start, end)
 
-    def viterbi_matrix(
+    def run_matrix(
         self,
         h,
         recombination,
@@ -616,9 +620,9 @@ class Hmm(_tsls.Hmm):
         seed=None,
     ):
         """
-        Run the Viterbi algorithm as :meth:`viterbi` does, and also return
+        Run the Viterbi algorithm as :meth:`run` does, and also return
         the values stored in the traceback. Every site is processed in
-        full, so this is slower than :meth:`viterbi`.
+        full, so this is slower than :meth:`run`.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
@@ -626,8 +630,8 @@ class Hmm(_tsls.Hmm):
         :param int start: The first site to match.
         :param int end: One past the last site to match. The default is the
             number of sites.
-        :param float prune_threshold: As for :meth:`viterbi`.
-        :param int seed: As for :meth:`viterbi`.
+        :param float prune_threshold: As for :meth:`run`.
+        :param int seed: As for :meth:`run`.
         :return: The :class:`tsls.ViterbiMatch`, whose ``matrix`` is the
             :class:`tsls.CompressedMatrix` of the values stored in the
             traceback.
@@ -638,7 +642,7 @@ class Hmm(_tsls.Hmm):
         options = {"seed": seed}
         if prune_threshold is not None:
             options["prune_threshold"] = prune_threshold
-        result = super().viterbi_matrix(
+        result = super().run_matrix(
             h,
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),
@@ -648,14 +652,43 @@ class Hmm(_tsls.Hmm):
         )
         return self._viterbi_match(result, start, end)
 
-    def sample_path(self, h, recombination, mismatch, start=0, end=None, *, seed):
+
+class Sampler(_tsls.Sampler):
+    """
+    Draws copying paths for a haplotype from their posterior distribution
+    under the Li and Stephens HMM: each run is a pass of the forward
+    algorithm and a stochastic traceback. It uses log weights, and
+    preserves zero-probability transitions and emissions.
+
+    The haplotype and the rates of a run are as for :class:`tsls.Viterbi`.
+    Reuse a Sampler across runs in one thread. For concurrent runs, share
+    the :class:`tsls.Index` and create one Sampler per thread.
+
+    :param tsls.Index index: The index of the tree sequence to match
+        against.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+
+    The attributes of a Sampler are:
+
+    - ``index``: the :class:`tsls.Index`.
+    - ``model``: the name of the likelihood model.
+    """
+
+    def __init__(self, index, *, model="all_nodes", extended_checks=False):
+        _check_index(index)
+        self.index = index
+        self.model = model
+        super().__init__(
+            index, model=_model_code(model), extended_checks=extended_checks
+        )
+
+    def run(self, h, recombination, mismatch, start=0, end=None, *, seed):
         """
         Draw a copying path with probability proportional to its weight for
         the observed haplotype over ``[start, end)``.
-        Each draw runs the forward algorithm and a stochastic traceback.
         Every copying node, including an internal node or a leaf that
         inherits its forward value, is drawn with its posterior probability
-        under this HMM's model.
+        under the Sampler's model.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
@@ -669,7 +702,7 @@ class Hmm(_tsls.Hmm):
         m = self.index.ts.num_sites
         if end is None:
             end = m
-        k, left, right, parent, matched, ll = super().sample_path(
+        k, left, right, parent, matched, ll = super().run(
             h,
             _site_rate(recombination, m),
             _site_rate(mismatch, m),
@@ -679,7 +712,40 @@ class Hmm(_tsls.Hmm):
         )
         return SampledPath(left[:k], right[:k], parent[:k], matched, start, end, ll)
 
-    def forward_matrix(self, h, recombination, mismatch):
+
+class Forward(_tsls.Forward):
+    """
+    The forward algorithm of the Li and Stephens HMM, which gives the
+    likelihood of each node at each site of a haplotype, given its alleles
+    up to the site.
+
+    The haplotype and the rates of a run are as for :class:`tsls.Viterbi`.
+    The values of the nodes at a site are scaled by their sum. A value that
+    would be less than the smallest positive normal float64 is set to it,
+    so that no value underflows to zero.
+
+    Reuse a Forward across runs in one thread. For concurrent runs, share
+    the :class:`tsls.Index` and create one Forward per thread.
+
+    :param tsls.Index index: The index of the tree sequence to match
+        against.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+
+    The attributes of a Forward are:
+
+    - ``index``: the :class:`tsls.Index`.
+    - ``model``: the name of the likelihood model.
+    """
+
+    def __init__(self, index, *, model="all_nodes", extended_checks=False):
+        _check_index(index)
+        self.index = index
+        self.model = model
+        super().__init__(
+            index, model=_model_code(model), extended_checks=extended_checks
+        )
+
+    def run(self, h, recombination, mismatch):
         """
         Run the forward algorithm on a haplotype.
 
@@ -690,14 +756,46 @@ class Hmm(_tsls.Hmm):
             values, scaled at each site.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
         """
-        arrays = super().forward_matrix(
+        arrays = super().run(
             h,
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),
         )
         return CompressedMatrix(self.index.ts, *arrays)
 
-    def backward_matrix(self, h, recombination, mismatch, normalisation_factor):
+
+class Backward(_tsls.Backward):
+    """
+    The backward algorithm of the Li and Stephens HMM, which gives the
+    likelihood of the alleles of a haplotype after each site, given the
+    node at the site. A run is scaled by the normalisation factors of a
+    :class:`tsls.Forward` run on the same haplotype.
+
+    The haplotype and the rates of a run are as for :class:`tsls.Viterbi`.
+    Reuse a Backward across runs in one thread. For concurrent runs, share
+    the :class:`tsls.Index` and create one Backward per thread.
+
+    :param tsls.Index index: The index of the tree sequence to match
+        against.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
+        It must be the model of the Forward whose normalisation factors
+        the runs are given.
+
+    The attributes of a Backward are:
+
+    - ``index``: the :class:`tsls.Index`.
+    - ``model``: the name of the likelihood model.
+    """
+
+    def __init__(self, index, *, model="all_nodes", extended_checks=False):
+        _check_index(index)
+        self.index = index
+        self.model = model
+        super().__init__(
+            index, model=_model_code(model), extended_checks=extended_checks
+        )
+
+    def run(self, h, recombination, mismatch, normalisation_factor):
         """
         Run the backward algorithm on a haplotype, scaled by the
         normalisation factors of its forward matrix. The product of the
@@ -708,12 +806,13 @@ class Hmm(_tsls.Hmm):
         :param recombination: The recombination probability at each site.
         :param mismatch: The probability of each alternative allele at each site.
         :param normalisation_factor: The ``normalisation_factor`` array of
-            the :class:`tsls.CompressedMatrix` that :meth:`forward_matrix`
-            returned for the haplotype, with the same parameters.
+            the :class:`tsls.CompressedMatrix` that :meth:`tsls.Forward.run`
+            returned for the haplotype, with the same rates, from a Forward
+            with the same index and model. Nothing checks that it is.
         :return: The :class:`tsls.CompressedMatrix` of backward
             probabilities.
         """
-        arrays = super().backward_matrix(
+        arrays = super().run(
             h,
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),
@@ -725,9 +824,9 @@ class Hmm(_tsls.Hmm):
 class Sweep(_tsls.Sweep):
     """
     The probability that each site of a haplotype was copied from a node
-    with each allele, by the forward and backward algorithms of the
-    :class:`tsls.Hmm`, without storing either matrix. See
-    :meth:`allele_probabilities`.
+    with each allele, by the forward and backward algorithms of
+    :class:`tsls.Forward` and :class:`tsls.Backward`, without storing
+    either matrix. See :meth:`run`.
 
     A Sweep has its own working memory, in proportion to the number of
     nodes in a tree and to the number of sites of a haplotype that have
@@ -737,14 +836,7 @@ class Sweep(_tsls.Sweep):
 
     :param tsls.Index index: The index of the tree sequence to match
         against.
-    :param str model: The likelihood model, which sets the nodes that a
-        recombination chooses among: ``"all_nodes"`` (the default), every
-        node of the tree sequence, of which those that are not in the tree
-        at the site are lost; ``"tree_nodes"``, the nodes in the tree at
-        the site; or ``"conserving"``, the nodes in the tree at the site,
-        with a node that leaves the tree before the site recombining for
-        certain, so that no probability is lost. See
-        :ref:`sec_likelihood_model`.
+    :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
 
     The attributes of a Sweep are:
 
@@ -753,20 +845,19 @@ class Sweep(_tsls.Sweep):
     """
 
     def __init__(self, index, *, model="all_nodes"):
-        if not isinstance(index, Index):
-            raise TypeError("index must be a tsls.Index")
+        _check_index(index)
         self.index = index
         self.model = model
         super().__init__(index, model=_model_code(model))
 
-    def allele_probabilities(self, h, recombination, mismatch):
+    def run(self, h, recombination, mismatch):
         r"""
         Return the probability that each site of a haplotype was copied
         from a node with each allele, given the alleles of the haplotype.
         This is the sum, over the nodes with the allele at the site, of the
         product of the forward and backward values that
-        :meth:`tsls.Hmm.forward_matrix` and
-        :meth:`tsls.Hmm.backward_matrix` give. Sites at which the haplotype
+        :meth:`tsls.Forward.run` and :meth:`tsls.Backward.run` give. Sites
+        at which the haplotype
         is :data:`tsls.MISSING_DATA` cost little: a haplotype with alleles
         at few of the sites is much faster than one with alleles at all of
         them. Such a site is taken from sums over the nodes that are kept
@@ -789,7 +880,7 @@ class Sweep(_tsls.Sweep):
             alleles (``max(index.num_alleles)``). Each row sums to 1 up to
             rounding, so a probability can be a little below 0 or above 1.
             ``normalisation_factor`` is the array that
-            :meth:`tsls.Hmm.forward_matrix` gives for the haplotype: the
+            :meth:`tsls.Forward.run` gives for the haplotype: the
             sum of its logs is the log likelihood.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
         """
@@ -803,40 +894,40 @@ class Sweep(_tsls.Sweep):
 class MatchingManager:
     """
     Runs matches against a :class:`tsls.Index` in worker threads. Each
-    match is given a :class:`tsls.Hmm` that no other match is using. The
-    Hmms are kept between matches, so that their working memory is
+    match is given a :class:`tsls.Viterbi` that no other match is using. The
+    Viterbis are kept between matches, so that their working memory is
     allocated once, and the traceback memory that they hold can be limited.
 
     .. code-block:: python
 
-        def run_match(hmm, h):
-            return hmm.viterbi(h, recombination, mismatch)
+        def run_match(viterbi, h):
+            return viterbi.run(h, recombination, mismatch)
 
         with tsls.MatchingManager(index, num_threads=8) as manager:
             for match in manager.run(run_match, haplotypes):
                 ...
 
     The manager is a context manager, which calls :meth:`close` at the end
-    of the ``with`` block to stop the threads and free the Hmms.
+    of the ``with`` block to stop the threads and free the Viterbis.
 
-    With a ``memory_limit``, a match is not started while the Hmms hold
-    more than the limit in total and another match is running, and an Hmm
+    With a ``memory_limit``, a match is not started while the Viterbis hold
+    more than the limit in total and another match is running, and a Viterbi
     frees its traceback memory when it ends or is about to start a match
     over the limit. Below the limit, nothing is freed. The limit holds back
     new matches, and not the ones that are running, so the total can go
     over it while they finish. A match always starts when no other is
     running, so one match can take more than the limit, and a limit that is
     too small runs the matches one at a time. The limit applies to the
-    ``total_memory`` of each :class:`tsls.Hmm`, which is not available on
+    ``total_memory`` of each :class:`tsls.Viterbi`, which is not available on
     Windows: there, any limit runs the matches one at a time.
 
     :param tsls.Index index: The index of the tree sequence to match
         against.
-    :param str model: The likelihood model of the Hmms, as for
-        :class:`tsls.Hmm`.
+    :param str model: The likelihood model of the Viterbis, as for
+        :class:`tsls.Viterbi`.
     :param int num_threads: The number of worker threads. The default is 0,
         which runs the matches in the calling thread.
-    :param int memory_limit: The limit on the traceback memory of the Hmms,
+    :param int memory_limit: The limit on the traceback memory of the Viterbis,
         in bytes. The default is no limit.
 
     The attributes of a MatchingManager are:
@@ -845,7 +936,7 @@ class MatchingManager:
     - ``model``: the name of the likelihood model.
     - ``num_threads``: the number of worker threads.
     - ``memory_limit``: the memory limit, or None.
-    - ``total_memory``: the sum of the ``total_memory`` of its Hmms.
+    - ``total_memory``: the sum of the ``total_memory`` of its Viterbis.
     """
 
     def __init__(self, index, *, model="all_nodes", num_threads=0, memory_limit=None):
@@ -866,12 +957,12 @@ class MatchingManager:
                 num_threads, thread_name_prefix="tsls-match"
             )
         self._closed = False
-        # Guards the fields below, and the memory of the Hmms that are not
+        # Guards the fields below, and the memory of the Viterbis that are not
         # running. Matches waiting for memory are notified when one ends.
         self._condition = threading.Condition()
-        # All the Hmms, which are made as they are needed, and the ones
+        # All the Viterbis, which are made as they are needed, and the ones
         # that no match is using.
-        self._hmms = []
+        self._viterbis = []
         self._idle = []
         self._num_running = 0
 
@@ -883,56 +974,56 @@ class MatchingManager:
 
     def close(self):
         """
-        Stop the worker threads and free the Hmms, after the matches that
+        Stop the worker threads and free the Viterbis, after the matches that
         are running have ended. The manager cannot be used afterwards.
         """
         self._closed = True
         if self._executor is not None:
             self._executor.shutdown(cancel_futures=True)
-        self._hmms.clear()
+        self._viterbis.clear()
         self._idle.clear()
 
     @property
     def total_memory(self):
-        return sum(hmm.total_memory for hmm in self._hmms)
+        return sum(viterbi.total_memory for viterbi in self._viterbis)
 
     def _over_limit(self):
         return self.memory_limit is not None and self.total_memory > self.memory_limit
 
     def _match(self, function, item):
         """
-        Return the value of the function for the item, called with an Hmm
+        Return the value of the function for the item, called with a Viterbi
         that no other match is using, when the memory limit allows the
         match to start.
         """
         with self._condition:
             if len(self._idle) > 0:
-                hmm = self._idle.pop()
+                viterbi = self._idle.pop()
             else:
-                hmm = Hmm(self.index, model=self.model)
-                self._hmms.append(hmm)
+                viterbi = Viterbi(self.index, model=self.model)
+                self._viterbis.append(viterbi)
             if self._over_limit():
-                hmm._release_memory()
+                viterbi._release_memory()
                 while self._over_limit() and self._num_running > 0:
                     logger.debug("Over memory limit: match waiting")
                     self._condition.wait()
             self._num_running += 1
         try:
-            return function(hmm, item)
+            return function(viterbi, item)
         finally:
             with self._condition:
                 self._num_running -= 1
                 if self._over_limit():
-                    hmm._release_memory()
-                self._idle.append(hmm)
+                    viterbi._release_memory()
+                self._idle.append(viterbi)
                 self._condition.notify_all()
 
     def run(self, function, work):
         """
-        Run ``function(hmm, item)`` for each item of work, and return an
+        Run ``function(viterbi, item)`` for each item of work, and return an
         iterator over the values that it returns, **in the order that the
         matches finish**. The function is called in a worker thread with a
-        :class:`tsls.Hmm`, which it can run any number of times, and must
+        :class:`tsls.Viterbi`, which it can run any number of times, and must
         not use after it returns. To tell the results apart, return the
         item or its key with the result.
 
@@ -946,8 +1037,8 @@ class MatchingManager:
         the iterator early stops the run in the same way. The manager can
         be used again afterwards.
 
-        :param function: The function to call for each item, with an Hmm
-            and the item.
+        :param function: The function to call for each item, with a
+            Viterbi and the item.
         :param work: An iterable of the items.
         :return: An iterator over the values returned by the function.
         """

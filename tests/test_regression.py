@@ -62,9 +62,6 @@ class Case:
         a, b = d["mismatch_offset"][j], d["mismatch_offset"][j + 1]
         return d["mismatch_site"][a:b]
 
-    def hmm(self):
-        return tsls.Hmm(self.reference)
-
     def rates(self):
         return self.data["recombination"], self.data["mismatch"]
 
@@ -133,7 +130,7 @@ def path_haplotypes(case, paths):
 
 def viterbi(case, j):
     h, start, end = case.query(j)
-    match = case.hmm().viterbi(h, *case.rates(), start, end)
+    match = tsls.Viterbi(case.reference).run(h, *case.rates(), start, end)
     path = match.left[::-1], match.right[::-1], match.parent[::-1]
     return path, match.matched_haplotype
 
@@ -198,7 +195,7 @@ class TestForwardBackward:
         # The sc2ts queries are long, so check a few of them.
         for j in range(0, case.num_queries, 4 if case.ts.num_sites > 10000 else 1):
             h, _, _ = case.query(j)
-            F = case.hmm().forward_matrix(h, *case.rates())
+            F = tsls.Forward(case.reference).run(h, *case.rates())
             assert F.log_likelihood == pytest.approx(expected[j], rel=1e-10)
 
     def test_posteriors(self, case):
@@ -206,9 +203,10 @@ class TestForwardBackward:
             pytest.skip("No posteriors for this case")
         for j in range(case.num_queries):
             h, _, _ = case.query(j)
-            hmm = case.hmm()
-            F = hmm.forward_matrix(h, *case.rates())
-            B = hmm.backward_matrix(h, *case.rates(), F.normalisation_factor)
+            forward = tsls.Forward(case.reference)
+            backward = tsls.Backward(case.reference)
+            F = forward.run(h, *case.rates())
+            B = backward.run(h, *case.rates(), F.normalisation_factor)
             P = F.decode() * B.decode()
             P /= np.sum(P, axis=1)[:, np.newaxis]
             if j == 0:

@@ -8,7 +8,7 @@ match(h, start, end) method runs Viterbi for one query haplotype over sites
 - left, right, parent: the copying path as arrays of genome coordinates
   and node IDs, in left-to-right order;
 - matched: the haplotype of the path at each site;
-- stats: the HMM's statistics (memory, traceback and list sizes).
+- stats: the statistics of the run (memory, traceback and list sizes).
 
 Model parameters
 ----------------
@@ -198,7 +198,7 @@ class Matcher:
     (tsls.path_threshold), which finds an optimal path if one has at most k
     mismatches and no switches, as sc2ts's first matching passes do.
 
-    model is the model of the tsls.Hmm, or None for its default. num_nodes
+    model is the model of the tsls.Viterbi, or None for its default. num_nodes
     is the number of nodes that a recombination chooses among in the model:
     a number, or an array with one for each site. spans is the NodeSpans of
     the tree sequence matched against in the "conserving" model, and None
@@ -249,17 +249,17 @@ class Matcher:
                 mismatch_threshold, self.mismatch, site_num_alleles(ts, alleles)
             )
 
-    def make_hmm(self):
+    def make_viterbi(self):
         if self.model is None:
-            return tsls.Hmm(self.reference)
-        return tsls.Hmm(self.reference, model=self.model)
+            return tsls.Viterbi(self.reference)
+        return tsls.Viterbi(self.reference, model=self.model)
 
-    def viterbi(self, hmm, h, start=0, end=None, sparse_min_sites=None):
+    def viterbi(self, viterbi, h, start=0, end=None, sparse_min_sites=None):
         """
-        Run Viterbi on the specified Hmm with the parameters of the model,
+        Run the specified tsls.Viterbi with the parameters of the model,
         and return the tsls.ViterbiMatch.
         """
-        return hmm.viterbi(
+        return viterbi.run(
             h,
             self.recombination,
             self.mismatch,
@@ -274,11 +274,11 @@ class Matcher:
         Match the specified haplotype over the sites from start to end
         (exclusive). The path covers only these sites.
         """
-        # A new Hmm for each match, as tsinfer and sc2ts make them
-        hmm = self.make_hmm()
-        match = self.viterbi(hmm, h.astype(np.int8), start, end)
+        # A new Viterbi for each match, as tsinfer and sc2ts make them
+        viterbi = self.make_viterbi()
+        match = self.viterbi(viterbi, h.astype(np.int8), start, end)
         stats = {
-            "total_memory": hmm.total_memory,
+            "total_memory": viterbi.total_memory,
             "mean_traceback_size": match.mean_traceback_size,
             "mean_num_values": match.mean_num_values,
             "num_sparse_sites": match.num_sparse_sites,

@@ -356,29 +356,29 @@ def leave_one_out(Q, h, mismatch, num_alleles):
     return sites, 1 / (q / match + (1 - q) / mismatch)
 
 
-def _matrix_probabilities(hmm, arrays, h, r, mismatch):
+def _matrix_probabilities(forward, backward, arrays, h, r, mismatch):
     """
     Return the (Q, total, normalisation_factor, times, values) tuple for
-    the haplotype from the forward and backward matrices of the Hmm: the
-    values of allele_probabilities, the normalisation factor of each site,
-    the seconds taken by the forward and backward algorithms and the sums,
-    and the numbers of forward and backward values stored.
+    the haplotype from the matrices of the tsls.Forward and tsls.Backward:
+    the values of allele_probabilities, the normalisation factor of each
+    site, the seconds taken by the forward and backward algorithms and the
+    sums, and the numbers of forward and backward values stored.
     """
     before = time.perf_counter()
-    forward = hmm.forward_matrix(h, r, mismatch)
+    fm = forward.run(h, r, mismatch)
     forward_time = time.perf_counter() - before
     before = time.perf_counter()
-    backward = hmm.backward_matrix(h, r, mismatch, forward.normalisation_factor)
+    bm = backward.run(h, r, mismatch, fm.normalisation_factor)
     backward_time = time.perf_counter() - before
     before = time.perf_counter()
-    Q, total = allele_probabilities(arrays, forward, backward)
+    Q, total = allele_probabilities(arrays, fm, bm)
     sum_time = time.perf_counter() - before
     return (
         Q,
         total,
-        forward.normalisation_factor,
+        fm.normalisation_factor,
         (forward_time, backward_time, sum_time),
-        (len(forward.values), len(backward.values)),
+        (len(fm.values), len(bm.values)),
     )
 
 
@@ -390,31 +390,38 @@ def _sweep_probabilities(sweep, h, r, mismatch):
     values it stored.
     """
     before = time.perf_counter()
-    Q, normalisation_factor = sweep.allele_probabilities(h, r, mismatch)
+    Q, normalisation_factor = sweep.run(h, r, mismatch)
     elapsed = time.perf_counter() - before
     return Q, np.sum(Q, axis=1), normalisation_factor, (elapsed, 0.0, 0.0), (0, 0)
+
+
+def _make_worker(index, method):
+    """
+    Return what a thread runs the method with: the (tsls.Forward,
+    tsls.Backward) tuple for the matrices, and a tsls.Sweep otherwise.
+    """
+    if method == "matrices":
+        return tsls.Forward(index), tsls.Backward(index)
+    return tsls.Sweep(index)
 
 
 def _run(function, work, index, method, num_threads):
     """
     Return an iterator over the values of function(worker, item) for the
-    items of work, run in the specified number of threads. The worker of a
-    thread is its tsls.Hmm for the matrices, and its tsls.Sweep otherwise.
+    items of work, run in the specified number of threads. Each thread has
+    a worker of its own (see _make_worker).
     """
-    if method == "matrices":
-        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
-            yield from manager.run(function, work)
-    elif num_threads == 0:
-        sweep = tsls.Sweep(index)
+    if num_threads == 0:
+        worker = _make_worker(index, method)
         for item in work:
-            yield function(sweep, item)
+            yield function(worker, item)
     else:
         local = threading.local()
 
         def run(item):
-            if not hasattr(local, "sweep"):
-                local.sweep = tsls.Sweep(index)
-            return function(local.sweep, item)
+            if not hasattr(local, "worker"):
+                local.worker = _make_worker(index, method)
+            return function(local.worker, item)
 
         with concurrent.futures.ThreadPoolExecutor(num_threads) as executor:
             futures = [executor.submit(run, item) for item in work]
@@ -441,7 +448,7 @@ def impute(
     The forward and backward algorithms run on every site, in windows of
     window_size sites with margin more sites on each side, whose values
     are discarded. With the method "matrices" the probabilities are summed
-    from the forward and backward matrices of a tsls.Hmm. With "sweep"
+    from the matrices of a tsls.Forward and a tsls.Backward. With "sweep"
     they are those of a tsls.Sweep, which gives the same probabilities
     without storing the matrices.
 
@@ -504,9 +511,9 @@ def impute(
         # The forward likelihood of a haplotype with every site missing
         nothing = np.full(cut_end - cut_start, tsls.MISSING_DATA, dtype=np.int8)
         if method == "sweep":
-            factor = tsls.Sweep(index).allele_probabilities(nothing, r, mismatch)[1]
+            factor = tsls.Sweep(index).run(nothing, r, mismatch)[1]
         else:
-            matrix = tsls.Hmm(index).forward_matrix(nothing, r, mismatch)
+            matrix = tsls.Forward(index).run(nothing, r, mismatch)
             factor = matrix.normalisation_factor
         log_survival = np.sum(np.log(factor[core]))
 
@@ -526,7 +533,7 @@ def impute(
             if method == "sweep":
                 result = _sweep_probabilities(worker, h, r, mismatch)
             else:
-                result = _matrix_probabilities(worker, arrays, h, r, mismatch)
+                result = _matrix_probabilities(*worker, arrays, h, r, mismatch)
             Q, total, normalisation_factor, times, values = result
             if not np.allclose(total, 1, rtol=1e-6):
                 raise ValueError("Copying probabilities do not sum to 1")

@@ -16,8 +16,9 @@ to the same node after a gap in its presence requires a recombination.
 
 There are three models, which differ in the nodes that a recombination
 chooses among, and in what becomes of a node that leaves the tree. The
-`model` of a {class}`tsls.Hmm`, {class}`tsls.Sweep` or
-{class}`tsls.MatchingManager` chooses one. For $u$ at the previous site
+`model` of each algorithm's class ({class}`tsls.Viterbi`,
+{class}`tsls.Sampler`, {class}`tsls.Forward`, {class}`tsls.Backward` and
+{class}`tsls.Sweep`) and of a {class}`tsls.MatchingManager` chooses one. For $u$ at the previous site
 and $v\in S_j$, the transition weight $T_j(u,v)$ is:
 
 | `model` | $u$ in every tree between the sites | otherwise | start |
@@ -114,7 +115,7 @@ first emission: $(1-r_0+r_0n_0/n)/n$ in `all_nodes`, and $1/n_0$ in the
 other models. Viterbi selects a maximum-weight path. The initial weight is
 common to all starting nodes and does not affect this choice.
 
-The log likelihood of the matrix of {meth}`tsls.Hmm.viterbi_matrix` is
+The log likelihood of the matrix of {meth}`tsls.Viterbi.run_matrix` is
 the log of the weight of that path. In `conserving` this is the log
 probability of copying that path and observing the haplotype. It is never
 more than the log likelihood of forward, which sums the weights of all
@@ -177,7 +178,7 @@ tolerance for rounding.
 ## Tied Viterbi nodes
 
 By default, Viterbi returns a deterministic optimal path. Pass an integer
-`seed` to {meth}`tsls.Hmm.viterbi` or {meth}`tsls.Hmm.viterbi_matrix` to
+`seed` to {meth}`tsls.Viterbi.run` or {meth}`tsls.Viterbi.run_matrix` to
 sample among ties. Let $V_j(u)$ be the best prefix weight ending at copying
 node $u$ at site $j$ in the matched window. With pruning enabled, traceback
 uses the scores retained by that run.
@@ -212,7 +213,7 @@ reproduces the path. Changing methods, `sparse_min_sites`, or
 (sec_posterior_paths)=
 ## Posterior path sampling
 
-{meth}`tsls.Hmm.sample_path` draws each path with probability equal to its
+{meth}`tsls.Sampler.run` draws each path with probability equal to its
 weight divided by the sum of all path weights in the window. This conditions
 on the observed haplotype and, in `all_nodes` and `tree_nodes`, on survival
 through the window. At the last site it draws a node in proportion to its
@@ -231,7 +232,7 @@ The returned log likelihood is the log of the sum of the path weights.
 Sampling uses log weights and preserves exact zeros. A very unlikely
 prefix can recover when later observations favour it, and a window of
 zero total weight raises {class}`tsls.MatchImpossible`. The log likelihood
-from {meth}`tsls.Hmm.forward_matrix` can differ when its numerical floor
+from {meth}`tsls.Forward.run` can differ when its numerical floor
 raises zero or very small forward values.
 
 ### Interpreting switches in a draw

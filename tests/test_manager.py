@@ -1,6 +1,6 @@
 """
 Tests for tsls.MatchingManager, which runs matches in worker threads with
-an Hmm for each match that is running.
+a Viterbi for each match that is running.
 """
 
 import sys
@@ -50,9 +50,9 @@ def repeated(work, repeats):
     return [(j, *item[1:]) for j, item in enumerate(work * repeats)]
 
 
-def run_viterbi(hmm, item):
+def run_viterbi(viterbi, item):
     key, h, rho, mu, options = item
-    return key, hmm.viterbi(h, rho, mu, **options)
+    return key, viterbi.run(h, rho, mu, **options)
 
 
 def run_all(manager, function, work):
@@ -92,12 +92,12 @@ def check_works(manager):
     runs matches.
     """
     assert manager._num_running == 0
-    assert len(manager._idle) == len(manager._hmms)
+    assert len(manager._idle) == len(manager._viterbis)
     work = viterbi_work(manager.index.ts)
     matches = run_all(manager, run_viterbi, work)
-    hmm = tsls.Hmm(manager.index)
+    viterbi = tsls.Viterbi(manager.index)
     for item, match in zip(work, matches):
-        assert_matches_equal(match, run_viterbi(hmm, item)[1])
+        assert_matches_equal(match, run_viterbi(viterbi, item)[1])
 
 
 @pytest.mark.parametrize("num_threads", NUM_THREADS)
@@ -110,72 +110,71 @@ class TestResults:
         with tsls.MatchingManager(index, num_threads=num_threads) as manager:
             matches = run_all(manager, run_viterbi, work)
         for item, match in zip(work, matches):
-            _, expected = run_viterbi(tsls.Hmm(index), item)
+            _, expected = run_viterbi(tsls.Viterbi(index), item)
             assert_matches_equal(match, expected)
             assert match.mean_traceback_size == expected.mean_traceback_size
 
-    def test_forward_backward(self, num_threads):
+    def test_viterbi_matrix(self, num_threads):
         ts = two_tree_ts()
         index = tsls.Index(ts, alleles=ALLELES)
         work = viterbi_work(ts)
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             key, h, rho, mu, _ = item
-            fm = hmm.forward_matrix(h, rho, mu)
-            bm = hmm.backward_matrix(h, rho, mu, fm.normalisation_factor)
-            return key, (fm, bm)
+            return key, viterbi.run_matrix(h, rho, mu)
 
         with tsls.MatchingManager(index, num_threads=num_threads) as manager:
-            results = run_all(manager, run_match, work)
-        for item, matrices in zip(work, results):
-            _, expected = run_match(tsls.Hmm(index), item)
-            for x, y in zip(matrices, expected):
-                for attr in ["normalisation_factor", "offsets", "nodes", "values"]:
-                    np.testing.assert_array_equal(getattr(x, attr), getattr(y, attr))
+            matches = run_all(manager, run_match, work)
+        for item, match in zip(work, matches):
+            _, expected = run_match(tsls.Viterbi(index), item)
+            assert_matches_equal(match, expected)
+            x, y = match.matrix, expected.matrix
+            for attr in ["normalisation_factor", "offsets", "nodes", "values", "flags"]:
+                np.testing.assert_array_equal(getattr(x, attr), getattr(y, attr))
 
     def test_function_returns_none(self, num_threads):
         index = tsls.Index(single_tree_ts())
         with tsls.MatchingManager(index, num_threads=num_threads) as manager:
-            results = list(manager.run(lambda hmm, item: None, range(10)))
+            results = list(manager.run(lambda viterbi, item: None, range(10)))
         assert results == [None] * 10
 
 
 @pytest.mark.parametrize("num_threads", NUM_THREADS)
-class TestHmms:
-    def test_hmm_for_each_thread(self, num_threads):
+class TestViterbis:
+    def test_viterbi_for_each_thread(self, num_threads):
         ts = two_tree_ts()
         index = tsls.Index(ts, alleles=ALLELES)
         work = viterbi_work(ts)
         num_workers = max(num_threads, 1)
         # The first matches wait until every thread is running one, so that
-        # as many Hmms as there are threads are needed.
+        # as many Viterbis as there are threads are needed.
         barrier = threading.Barrier(num_workers)
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             if item[0] < num_workers:
                 barrier.wait(TIMEOUT)
-            assert isinstance(hmm, tsls.Hmm)
-            assert hmm.index is index
-            return item[0], hmm
+            assert isinstance(viterbi, tsls.Viterbi)
+            assert viterbi.index is index
+            return item[0], viterbi
 
         with tsls.MatchingManager(index, num_threads=num_threads) as manager:
             assert manager.index is index
             assert manager.num_threads == num_threads
             assert manager.total_memory == 0
-            hmms = run_all(manager, run_match, work)
-            used = {id(hmm): hmm for hmm in hmms}
+            viterbis = run_all(manager, run_match, work)
+            used = {id(viterbi): viterbi for viterbi in viterbis}
             assert len(used) == num_workers
-            total_memory = sum(hmm.total_memory for hmm in used.values())
+            total_memory = sum(viterbi.total_memory for viterbi in used.values())
             assert manager.total_memory == total_memory
             assert manager.total_memory > 0
 
-            # The Hmms are kept for the next run.
+            # The Viterbis are kept for the next run.
             barrier.reset()
-            hmms = run_all(manager, run_match, work)
-            assert {id(hmm) for hmm in hmms} == set(used)
+            viterbis = run_all(manager, run_match, work)
+            assert {id(viterbi) for viterbi in viterbis} == set(used)
 
     def test_threads(self, num_threads):
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             return threading.current_thread()
 
         with two_tree_manager(num_threads) as manager:
@@ -188,22 +187,22 @@ class TestHmms:
                 assert 1 <= len(worker_threads()) <= num_threads
 
     def test_match_impossible(self, num_threads):
-        # A run that fails leaves the Hmm ready for the next match.
+        # A run that fails leaves the Viterbi ready for the next match.
         ts = single_tree_ts()
         index = tsls.Index(ts, alleles=ALLELES)
         impossible = np.full(ts.num_sites, 4, dtype=np.int8)
         work = viterbi_work(ts)
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             with pytest.raises(tsls.MatchImpossible):
-                hmm.viterbi(impossible, 0, 0)
-            return run_viterbi(hmm, item)
+                viterbi.run(impossible, 0, 0)
+            return run_viterbi(viterbi, item)
 
         with tsls.MatchingManager(index, num_threads=num_threads) as manager:
             matches = run_all(manager, run_match, work)
-        hmm = tsls.Hmm(index)
+        viterbi = tsls.Viterbi(index)
         for item, match in zip(work, matches):
-            assert_matches_equal(match, run_viterbi(hmm, item)[1])
+            assert_matches_equal(match, run_viterbi(viterbi, item)[1])
 
 
 @pytest.mark.parametrize("num_threads", NUM_THREADS)
@@ -238,11 +237,11 @@ class TestRun:
     def test_function_exception(self, num_threads):
         started = []
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             started.append(item[0])
             if item[0] == 5:
                 raise KeyError("item 5")
-            return run_viterbi(hmm, item)
+            return run_viterbi(viterbi, item)
 
         with two_tree_manager(num_threads) as manager:
             work = viterbi_work(manager.index.ts, repeats=1000)
@@ -293,9 +292,9 @@ class TestRun:
             first = next(results)
             # A run that starts and ends while the first is in progress.
             matches = run_all(manager, run_viterbi, work)
-            hmm = tsls.Hmm(manager.index)
+            viterbi = tsls.Viterbi(manager.index)
             for item, match in zip(work, matches):
-                assert_matches_equal(match, run_viterbi(hmm, item)[1])
+                assert_matches_equal(match, run_viterbi(viterbi, item)[1])
             rest = list(results)
             keys = sorted(key for key, _ in [first, *rest])
             assert keys == [item[0] for item in work]
@@ -337,9 +336,9 @@ class TestClose:
         started = []
         ended = []
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             started.append(item[0])
-            result = run_viterbi(hmm, item)
+            result = run_viterbi(viterbi, item)
             ended.append(item[0])
             return result
 
@@ -361,9 +360,9 @@ class TestClose:
 def large_example():
     """
     An index and work for which the traceback of each match takes more than
-    the block of memory that an Hmm starts with. Returns the (index, work,
+    the block of memory that a Viterbi starts with. Returns the (index, work,
     expected, baseline, grown) tuple, where expected is the list of
-    matches, and baseline and grown are the total_memory of an Hmm before
+    matches, and baseline and grown are the total_memory of a Viterbi before
     and after the matches.
     """
     ts = msprime.sim_ancestry(
@@ -380,15 +379,15 @@ def large_example():
     for j in range(4):
         h = rng.integers(0, 2, size=ts.num_sites).astype(np.int8)
         work.append((j, h, 1e-2, 1e-2, {}))
-    hmm = tsls.Hmm(index)
-    baseline = hmm.total_memory
+    viterbi = tsls.Viterbi(index)
+    baseline = viterbi.total_memory
     expected = []
     for item in work:
-        expected.append(run_viterbi(hmm, item)[1])
-        hmm._release_memory()
-    expected.append(run_viterbi(hmm, work[-1])[1])
+        expected.append(run_viterbi(viterbi, item)[1])
+        viterbi._release_memory()
+    expected.append(run_viterbi(viterbi, work[-1])[1])
     assert_matches_equal(expected.pop(), expected[-1])
-    grown = hmm.total_memory
+    grown = viterbi.total_memory
     assert grown > baseline
     return index, work, expected, baseline, grown
 
@@ -399,20 +398,21 @@ def check_matches(matches, expected):
 
 
 @pytest.mark.skipif(
-    sys.platform == "win32", reason="Hmm.total_memory is not available on Windows"
+    sys.platform == "win32", reason="Viterbi.total_memory is not available on Windows"
 )
 class TestMemoryLimit:
     def test_release_memory(self, large_example):
         index, work, expected, baseline, grown = large_example
-        hmm = tsls.Hmm(index)
-        hmm._release_memory()
-        assert hmm.total_memory == baseline
+        viterbi = tsls.Viterbi(index)
+        viterbi._release_memory()
+        assert viterbi.total_memory == baseline
         for _ in range(2):
-            check_matches([run_viterbi(hmm, work[0])[1]], expected[:1])
-            assert hmm.total_memory == grown
-            hmm._release_memory()
-            assert hmm.total_memory == baseline
-            assert hmm.mean_traceback_size == expected[0].mean_traceback_size
+            _, match = run_viterbi(viterbi, work[0])
+            check_matches([match], expected[:1])
+            assert viterbi.total_memory == grown
+            viterbi._release_memory()
+            assert viterbi.total_memory == baseline
+            assert match.mean_traceback_size == expected[0].mean_traceback_size
 
     @pytest.mark.parametrize("memory_limit", [None, 2**40])
     def test_memory_is_kept_under_limit(self, large_example, memory_limit):
@@ -429,10 +429,10 @@ class TestMemoryLimit:
         assert memory_limit < grown
         memory = []
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             # The memory was released before the match
-            memory.append(hmm.total_memory)
-            return run_viterbi(hmm, item)
+            memory.append(viterbi.total_memory)
+            return run_viterbi(viterbi, item)
 
         with tsls.MatchingManager(index, memory_limit=memory_limit) as manager:
             check_matches(run_all(manager, run_match, work), expected)
@@ -447,7 +447,9 @@ class TestMemoryLimit:
             check_matches(run_all(manager, run_viterbi, work), expected)
             assert manager.total_memory == grown
             manager.memory_limit = 0
-            memory = list(manager.run(lambda hmm, item: hmm.total_memory, range(3)))
+            memory = list(
+                manager.run(lambda viterbi, item: viterbi.total_memory, range(3))
+            )
             assert memory == [baseline] * 3
 
     @pytest.mark.parametrize("memory_limit", [0, 1])
@@ -458,13 +460,13 @@ class TestMemoryLimit:
         num_running = 0
         max_running = 0
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             nonlocal num_running, max_running
             with lock:
                 num_running += 1
                 max_running = max(max_running, num_running)
             try:
-                return run_viterbi(hmm, item)
+                return run_viterbi(viterbi, item)
             finally:
                 with lock:
                     num_running -= 1
@@ -475,12 +477,12 @@ class TestMemoryLimit:
             matches = run_all(manager, run_match, repeated(work, 3))
             check_matches(matches, expected * 3)
             assert max_running == 1
-            assert 1 <= len(manager._hmms) <= num_threads
-            assert manager.total_memory == baseline * len(manager._hmms)
+            assert 1 <= len(manager._viterbis) <= num_threads
+            assert manager.total_memory == baseline * len(manager._viterbis)
 
     @pytest.mark.parametrize("blocks", [1.5, 2.5, 6])
     def test_threads_end_within_limit(self, large_example, blocks):
-        # After a run, the Hmms hold no more than the limit when it is
+        # After a run, the Viterbis hold no more than the limit when it is
         # enough for the first block of each of them.
         index, work, expected, baseline, grown = large_example
         num_threads = 4
@@ -499,10 +501,10 @@ class TestMemoryLimit:
         # exception, and none is left waiting.
         index, work, expected, _, _ = large_example
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             if item[0] == 3:
                 raise KeyError("item 3")
-            return run_viterbi(hmm, item)
+            return run_viterbi(viterbi, item)
 
         with tsls.MatchingManager(index, num_threads=4, memory_limit=0) as manager:
             with pytest.raises(KeyError, match="item 3"):
@@ -517,9 +519,9 @@ class TestMemoryLimit:
         started = []
         ended = []
 
-        def run_match(hmm, item):
+        def run_match(viterbi, item):
             started.append(item[0])
-            result = run_viterbi(hmm, item)
+            result = run_viterbi(viterbi, item)
             ended.append(item[0])
             return result
 
@@ -537,7 +539,7 @@ class TestMemoryLimit:
 class TestBadArguments:
     def test_index(self):
         # A tskit tree sequence is not accepted, as an Index would be made
-        # from it for each Hmm.
+        # from it for each Viterbi.
         with pytest.raises(TypeError, match=r"tsls\.Index"):
             tsls.MatchingManager(two_tree_ts())
 

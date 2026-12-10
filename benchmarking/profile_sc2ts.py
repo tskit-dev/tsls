@@ -5,7 +5,7 @@ The queries are those of bench.py's sc2ts workloads (a spread of the
 110 scaling queries), matched against an sc2ts ARG with the sc2ts model
 (num_mismatches = 3, weight_by_n=False) and optionally the k-mismatch
 threshold. Prints, for each query, the time, a hash of the path, the
-path's model log likelihood and the HMM's statistics, as JSON.
+path's model log likelihood and the run's statistics, as JSON.
 
     uv run python profile_sc2ts.py data/subargs/sc2ts_bench_n100000.trees --k 1
 """
@@ -29,8 +29,10 @@ import queries
 @click.option("--queries", "query_ids", default=None)
 @click.option("--repeats", type=int, default=1)
 @click.option("--sparse-min-sites", type=int, default=None)
-@click.option("--model", "hmm_model", default=None, help="The tsls model")
-def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites, hmm_model):
+@click.option("--model", "likelihood_model", default=None, help="The tsls model")
+def main(
+    ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites, likelihood_model
+):
     path = pathlib.Path(ts_path)
     workload = bench.sc2ts_workload(
         "sc2ts",
@@ -42,7 +44,10 @@ def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites, hmm_
     if query_ids is not None:
         ids = [int(q) for q in query_ids.split(",")]
     m = bench.make_matcher(
-        ts, model, mismatch_threshold=mismatch_threshold, hmm_model=hmm_model
+        ts,
+        model,
+        mismatch_threshold=mismatch_threshold,
+        likelihood_model=likelihood_model,
     )
     num_alleles = matcher.site_num_alleles(ts, model["alleles"])
     mu = np.full(ts.num_sites, model["mu"])
@@ -50,9 +55,9 @@ def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites, hmm_
         h = H[qid].astype(np.int8)
         start, end = queries.query_window(H, qid)
         for _ in range(repeats):
-            hmm = m.make_hmm()
+            viterbi = m.make_viterbi()
             before = time.perf_counter()
-            match = m.viterbi(hmm, h, start, end, sparse_min_sites=sparse_min_sites)
+            match = m.viterbi(viterbi, h, start, end, sparse_min_sites=sparse_min_sites)
             seconds = time.perf_counter() - before
             left, matched = match.left, match.matched_haplotype
             digest = hashlib.md5()
@@ -82,7 +87,7 @@ def main(ts_path, mismatch_threshold, query_ids, repeats, sparse_min_sites, hmm_
                 "mean_values": round(match.mean_num_values, 1),
                 "updated": round(match.mean_num_updated, 1),
                 "delta": round(match.mean_delta_size, 2),
-                "memory_mib": round(hmm.total_memory / 2**20, 1),
+                "memory_mib": round(viterbi.total_memory / 2**20, 1),
             }
             print(json.dumps(row), flush=True)
 

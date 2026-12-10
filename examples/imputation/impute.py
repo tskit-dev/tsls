@@ -78,7 +78,7 @@ method_option = click.option(
     default="sweep",
     show_default=True,
     help="Sum the probabilities with a tsls.Sweep, which stores neither "
-    "matrix, or from the forward and backward matrices of a tsls.Hmm",
+    "matrix, or from the matrices of a tsls.Forward and a tsls.Backward",
 )
 
 

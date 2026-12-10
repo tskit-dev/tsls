@@ -5,7 +5,7 @@ The reference is the samples workload's reference.trees with the vestigial
 root edges from node 0 removed (as matcher.Matcher does), and the model
 is tsinfer's: r = 0.01 or per-site probabilities from a genetic map, with
 weight_by_n=True (tsls's model). Prints the time, a hash of the path, the
-path's model log likelihood and the HMM's statistics for each query, and
+path's model log likelihood and the run's statistics for each query, and
 the step counters if the extension was built with TSLS_STEP_COUNTERS.
 
     uv run python profile_samples.py --map data/genetic_maps/chr20_HapMapII_GRCh38.txt
@@ -51,10 +51,10 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites, model):
         r = tsls.recombination_probabilities(genetic_map, positions)
     reference = tsls.Index(ts)
     # No model argument for the default, so that older builds can be timed
-    hmm_options = {}
+    viterbi_options = {}
     num_nodes = ts.num_nodes
     if model is not None:
-        hmm_options["model"] = model
+        viterbi_options["model"] = model
         if model != "all_nodes":
             num_nodes = reference.num_tree_nodes
     # To score the forced switches of a path
@@ -67,9 +67,9 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites, model):
         if missing:
             h[start:end] = -1
         for _ in range(repeats):
-            hmm = tsls.Hmm(reference, **hmm_options)
+            viterbi = tsls.Viterbi(reference, **viterbi_options)
             before = time.perf_counter()
-            match = hmm.viterbi(
+            match = viterbi.run(
                 h, r, mu_array, start, end, sparse_min_sites=sparse_min_sites
             )
             seconds = time.perf_counter() - before
@@ -100,9 +100,9 @@ def main(genetic_map, mu, query_ids, missing, repeats, sparse_min_sites, model):
                 "mean_values": round(match.mean_num_values, 1),
                 "traceback": round(match.mean_traceback_size, 1),
                 "delta": round(match.mean_delta_size, 2),
-                "memory_mib": round(hmm.total_memory / 2**20, 1),
+                "memory_mib": round(viterbi.total_memory / 2**20, 1),
             }
-            counts = getattr(hmm, "step_counts", None)
+            counts = getattr(viterbi, "step_counts", None)
             if counts is not None:
                 row.update(counts)
             print(json.dumps(row), flush=True)

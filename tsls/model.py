@@ -122,7 +122,7 @@ def path_threshold(
         is not 0.
     :param float tolerance: The relative amount to reduce the threshold by.
     :return: The threshold, for the ``prune_threshold`` of
-        :class:`tsls.Hmm`.
+        :meth:`tsls.Viterbi.run`.
     """
     if num_mismatches < 0 or num_switches < 0:
         raise ValueError("Numbers of mismatches and switches must be >= 0")
@@ -178,7 +178,7 @@ def recombination_probabilities(recombination_rate, positions):
         length, or the path of a genetic map.
     :param positions: An array of the position of each site.
     :return: An array of the recombination probability at each site, for
-        the ``recombination`` of :class:`tsls.Hmm`.
+        the ``recombination`` of a run.
     """
     positions = np.asarray(positions, dtype=np.float64)
     if isinstance(recombination_rate, (str, pathlib.Path)):

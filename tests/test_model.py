@@ -109,15 +109,18 @@ class TestConversions:
         A, present, _ = reference.node_states(ts, ALLELES)
         results = []
         for alleles, mu in [(ALLELES[:4], mu4), (ALLELES, mu5)]:
-            hmm = tsls.Hmm(tsls.Index(ts, alleles=alleles))
+            index = tsls.Index(ts, alleles=alleles)
+            viterbi = tsls.Viterbi(index)
+            forward = tsls.Forward(index)
+            backward = tsls.Backward(index)
             paths = []
             posteriors = []
             for h in queries(ts, A, present):
                 h = np.where(h == 4, -1, h).astype(np.int8)
-                match = hmm.viterbi(h, 0.05, mu)
+                match = viterbi.run(h, 0.05, mu)
                 paths.append((match.left, match.right, match.parent))
-                F = hmm.forward_matrix(h, 0.05, mu)
-                B = hmm.backward_matrix(h, 0.05, mu, F.normalisation_factor)
+                F = forward.run(h, 0.05, mu)
+                B = backward.run(h, 0.05, mu, F.normalisation_factor)
                 posteriors.append(F.decode() * B.decode())
             results.append((paths, posteriors))
         for a, b in zip(results[0][0], results[1][0]):
@@ -198,9 +201,9 @@ class TestModelEquivalence:
         q_a = np.full(m, q)
         mu = np.full(m, 0.02)
         r = tsls.recombination_probability(q_a, ts.num_nodes)
-        am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
+        viterbi = tsls.Viterbi(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
         for h in queries(ts, A, present):
-            match = am.viterbi(h, r, mu)
+            match = viterbi.run(h, r, mu)
             path = path_by_site(ts, match.left, match.right, match.parent)
             args = (A, present, continuous, h, q_a, mu, A_NUM, 1)
             value = reference.path_log_likelihood(*args, path)
@@ -230,8 +233,8 @@ def test_viterbi_values_are_odds(name, rho, mu):
 
 class TestPruneThreshold:
     def run(self, ts, h, rho, mu, threshold, sparse_min_sites=None):
-        am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
-        match = am.viterbi(
+        viterbi = tsls.Viterbi(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
+        match = viterbi.run(
             h, rho, mu, prune_threshold=threshold, sparse_min_sites=sparse_min_sites
         )
         path = path_by_site(ts, match.left, match.right, match.parent)
@@ -333,8 +336,8 @@ class TestPruneThreshold:
         mu = np.full(m, 0.01)
         for h in noisy_queries(ts, A, present, 0):
             path1, match1, _ = self.run(ts, h, rho, mu, 0)
-            am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES))
-            match2 = am.viterbi(h, rho, mu)
+            viterbi = tsls.Viterbi(tsls.Index(ts, alleles=ALLELES))
+            match2 = viterbi.run(h, rho, mu)
             path2 = path_by_site(ts, match2.left, match2.right, match2.parent)
             np.testing.assert_array_equal(path1, path2)
             np.testing.assert_array_equal(match1, match2.matched_haplotype)
@@ -342,7 +345,7 @@ class TestPruneThreshold:
     @pytest.mark.parametrize("threshold", [-0.1, 1.1, np.nan])
     def test_bad_threshold(self, threshold):
         ts = EXAMPLES["single_tree"]()
-        am = tsls.Hmm(tsls.Index(ts, alleles=ALLELES))
+        viterbi = tsls.Viterbi(tsls.Index(ts, alleles=ALLELES))
         h = np.zeros(ts.num_sites, dtype=np.int8)
         with pytest.raises(ValueError, match="prune threshold"):
-            am.viterbi(h, 0.01, 0.01, prune_threshold=threshold)
+            viterbi.run(h, 0.01, 0.01, prune_threshold=threshold)

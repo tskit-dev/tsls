@@ -17,7 +17,7 @@ kernelspec:
 
 The Viterbi algorithm keeps a value for every node at every site, although
 most nodes are soon far too unlikely to be on the best path. The
-`prune_threshold` of {meth}`tsls.Hmm.viterbi` stops it following them. This
+`prune_threshold` of {meth}`tsls.Viterbi.run` stops it following them. This
 page works through a small example of the kind that
 [sc2ts](https://github.com/tskit-dev/sc2ts) matches, to show what the
 threshold does and why the result can still be trusted.
@@ -69,7 +69,7 @@ the nodes:
 ```{code-cell}
 alleles = ["A", "C", "G", "T", "-"]
 index = tsls.Index(ts, alleles=alleles)
-hmm = tsls.Hmm(index)
+viterbi = tsls.Viterbi(index)
 
 G = ts.genotype_matrix(alleles=tuple(alleles))
 sites = np.arange(ts.num_sites)
@@ -104,7 +104,7 @@ print("A switch in mismatches:", np.log(q) / np.log(e))
 ```
 
 The number of nodes given to these helpers is that of the model of the
-{class}`tsls.Hmm`: `ts.num_nodes` for the default, and
+{class}`tsls.Viterbi`: `ts.num_nodes` for the default, and
 `index.num_tree_nodes` for the others (see {ref}`sec_likelihood_model`).
 In this tree every node is in the tree at every site, so the two are the
 same, and so are the three models.
@@ -130,7 +130,7 @@ h[10] = alleles.index("G")
 print(sequence(h))
 ```
 
-{meth}`tsls.Hmm.viterbi_matrix` returns the values that Viterbi keeps as
+{meth}`tsls.Viterbi.run_matrix` returns the values that Viterbi keeps as
 well as the path. The value of a node at a site is the likelihood of the
 best path that ends on that node there, as a fraction of the best node's.
 Dividing its logarithm by the logarithm of `e` turns it into the number of
@@ -150,7 +150,7 @@ def print_behind(match):
         print(f"{site:>4} " + row)
 
 
-exact = hmm.viterbi_matrix(h, recombination, mismatch)
+exact = viterbi.run_matrix(h, recombination, mismatch)
 print("Copied from node", exact.parent, "at a cost of", cost(exact, h))
 print_behind(exact)
 ```
@@ -179,7 +179,7 @@ budget, less a little to allow for rounding. With a budget of one mismatch:
 ```{code-cell}
 threshold = tsls.path_threshold(1, mismatch, len(alleles))
 print("Threshold:", threshold)
-pruned = hmm.viterbi_matrix(h, recombination, mismatch, prune_threshold=threshold)
+pruned = viterbi.run_matrix(h, recombination, mismatch, prune_threshold=threshold)
 print("Copied from node", pruned.parent, "at a cost of", cost(pruned, h))
 print_behind(pruned)
 ```
@@ -265,13 +265,13 @@ def report(budget, match, h):
 def match_in_passes(h):
     for budget in [1, 2]:
         threshold = cost_threshold(budget)
-        match = hmm.viterbi(h, recombination, mismatch, prune_threshold=threshold)
+        match = viterbi.run(h, recombination, mismatch, prune_threshold=threshold)
         report(budget, match, h)
         if cost(match, h) <= budget:
             return match
     budget = cost(match, h)
     threshold = cost_threshold(budget)
-    match = hmm.viterbi(h, recombination, mismatch, prune_threshold=threshold)
+    match = viterbi.run(h, recombination, mismatch, prune_threshold=threshold)
     report(budget, match, h)
     return match
 

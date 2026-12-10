@@ -45,15 +45,16 @@ ts = msprime.sim_mutations(ts, rate=1e-8, random_seed=42)
 print(ts.num_samples, "samples,", ts.num_nodes, "nodes,", ts.num_sites, "sites")
 ```
 
-## The index and the HMM
+## The index and the algorithms
 
 A {class}`tsls.Index` holds what the HMM needs from the tree sequence. It
-is built once and does not change. A {class}`tsls.Hmm` runs the algorithms
-on an index, and holds their working memory:
+is built once and does not change. Each algorithm of the HMM is a class
+that is made for an index and holds the working memory of its runs. The
+first that we use is {class}`tsls.Viterbi`:
 
 ```{code-cell}
 index = tsls.Index(ts)
-hmm = tsls.Hmm(index)
+viterbi = tsls.Viterbi(index)
 ```
 
 The HMM works with alleles as integers. By default they are numbered at
@@ -83,14 +84,14 @@ print("Switches to sample 12 at position", ts.sites_position[middle])
 
 ## The Viterbi path
 
-{meth}`tsls.Hmm.viterbi` finds the most likely way to copy the haplotype
+{meth}`tsls.Viterbi.run` finds the most likely way to copy the haplotype
 from the nodes. It takes the probability of a recombination between two
 sites, and the probability of each of the other alleles at a site when
 there is a mismatch. Each is one value, as here, or an array with a value
 for each site. See {ref}`sec_likelihood_model` for the details.
 
 ```{code-cell}
-match = hmm.viterbi(h, recombination=1e-3, mismatch=1e-3)
+match = viterbi.run(h, recombination=1e-3, mismatch=1e-3)
 for left, right, parent in zip(match.left, match.right, match.parent):
     print(f"[{left:.0f}, {right:.0f}) is copied from node {parent}")
 ```
@@ -139,17 +140,19 @@ print("Sites:", differs)
 print("Alleles:", index.alleles[differs, match.matched_haplotype[differs]])
 ```
 
-To match only some of the sites, give {meth}`tsls.Hmm.viterbi` the first
+To match only some of the sites, give {meth}`tsls.Viterbi.run` the first
 site and one past the last site as `start` and `end`.
 
 ## Copying probabilities
 
 The forward and backward algorithms give the probability that each site
-was copied from each node, over all the paths:
+was copied from each node, over all the paths. They are
+{class}`tsls.Forward` and {class}`tsls.Backward`, and a backward run is
+given the normalisation factors of the forward run:
 
 ```{code-cell}
-forward = hmm.forward_matrix(h, 1e-3, 1e-3)
-backward = hmm.backward_matrix(h, 1e-3, 1e-3, forward.normalisation_factor)
+forward = tsls.Forward(index).run(h, 1e-3, 1e-3)
+backward = tsls.Backward(index).run(h, 1e-3, 1e-3, forward.normalisation_factor)
 P = forward.decode() * backward.decode()
 print(P.shape)
 print(forward.log_likelihood)
@@ -186,7 +189,7 @@ and so is fast for a haplotype with alleles at few of its sites:
 sparse = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
 sparse[::10] = h[::10]
 sweep = tsls.Sweep(index)
-Q, normalisation_factor = sweep.allele_probabilities(sparse, 1e-3, 1e-3)
+Q, normalisation_factor = sweep.run(sparse, 1e-3, 1e-3)
 print(Q.shape)
 print(np.round(Q[:5], 3))
 print(np.sum(np.log(normalisation_factor)))
@@ -220,9 +223,9 @@ alleles of a site that has fewer than the others.
 
 ## Matching many haplotypes
 
-A {class}`tsls.Hmm` runs one match at a time. To match many haplotypes in
-several threads, use a {class}`tsls.MatchingManager`, which gives each
-match an Hmm of its own for the index. Here we match four haplotypes that
+A {class}`tsls.Viterbi` runs one match at a time. To match many haplotypes
+in several threads, use a {class}`tsls.MatchingManager`, which gives each
+match a Viterbi of its own for the index. Here we match four haplotypes that
 each switch between two samples chosen at random:
 
 ```{code-cell}
@@ -237,9 +240,9 @@ for _ in range(4):
 seeds = rng.integers(0, 2**64, size=len(haplotypes), dtype=np.uint64)
 
 
-def run_match(hmm, item):
+def run_match(viterbi, item):
     j, h = item
-    return j, hmm.viterbi(h, 1e-3, 1e-3, seed=seeds[j])
+    return j, viterbi.run(h, 1e-3, 1e-3, seed=seeds[j])
 
 
 with tsls.MatchingManager(index, num_threads=2) as manager:
@@ -269,17 +272,18 @@ that path can move.
 
 ## Drawing posterior copying paths
 
-Use `sample_path` to draw a copying path in proportion to its weight for
-the observed haplotype. Supply a seed to reproduce the draw.
+Use a {class}`tsls.Sampler` to draw a copying path in proportion to its
+weight for the observed haplotype. Supply a seed to reproduce the draw.
 
 ```{code-cell}
-draw = tsls.Hmm(index).sample_path(haplotypes[0], 1e-3, 1e-3, seed=42)
+draw = tsls.Sampler(index).run(haplotypes[0], 1e-3, 1e-3, seed=42)
 print(draw.parent[::-1], draw.log_likelihood)
 ```
 
 The returned `log_likelihood` is the log of the sum of all path weights
 in the window. It can differ from the log likelihood reported by
-`forward_matrix` when that method floors zero or very small probabilities.
+{meth}`tsls.Forward.run` when that method floors zero or very small
+probabilities.
 
 The rates determine how to interpret the segments. For example, sc2ts
 calibrates Viterbi using switch odds per destination. With many possible

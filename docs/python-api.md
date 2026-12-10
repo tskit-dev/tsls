@@ -11,15 +11,24 @@
 ```{eval-rst}
 .. autoclass:: tsls.Index
 
-.. autoclass:: tsls.Hmm(index, *, model="all_nodes")
-    :members: viterbi, viterbi_matrix, sample_path, forward_matrix, backward_matrix
-
-.. autoclass:: tsls.SampledPath
+.. autoclass:: tsls.Viterbi(index, *, model="all_nodes")
+    :members: run, run_matrix
 
 .. autoclass:: tsls.ViterbiMatch
 
+.. autoclass:: tsls.Sampler(index, *, model="all_nodes")
+    :members: run
+
+.. autoclass:: tsls.SampledPath
+
+.. autoclass:: tsls.Forward(index, *, model="all_nodes")
+    :members: run
+
+.. autoclass:: tsls.Backward(index, *, model="all_nodes")
+    :members: run
+
 .. autoclass:: tsls.Sweep(index, *, model="all_nodes")
-    :members: allele_probabilities
+    :members: run
 
 .. autoclass:: tsls.MatchingManager
     :members: run, close

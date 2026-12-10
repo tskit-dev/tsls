@@ -371,9 +371,9 @@ class TestRecombinationProbabilities:
         np.testing.assert_allclose(probs[1:], _haldane(distance), rtol=1e-12, atol=1e-15)
 
 
-class TestHmmWithRecombinationRate:
+class TestViterbiWithRecombinationRate:
     """
-    Per-site probabilities from a rate change the path tsls.Hmm finds. The
+    Per-site probabilities from a rate change the path tsls.Viterbi finds. The
     recombinant [1, 1, 1] is matched against A, carrying the derived allele at
     the first two sites, and B at the third.
     """
@@ -396,9 +396,9 @@ class TestHmmWithRecombinationRate:
 
     def viterbi(self, recombination, mismatch):
         ts, _, _ = self.reference_ts()
-        hmm = tsls.Hmm(tsls.Index(ts))
+        viterbi = tsls.Viterbi(tsls.Index(ts))
         h = np.array([1, 1, 1], dtype=np.int8)
-        match = hmm.viterbi(h, recombination, mismatch)
+        match = viterbi.run(h, recombination, mismatch)
         return match.left[::-1], match.parent[::-1], match.matched_haplotype
 
     def test_high_recombination_prefers_switch(self):
@@ -429,8 +429,8 @@ class TestHmmWithRecombinationRate:
         tables = ts.dump_tables()
         tables.mutations.add_row(site=1, node=b, derived_state="T")
         tables.sort()
-        hmm = tsls.Hmm(tsls.Index(tables.tree_sequence()))
+        viterbi = tsls.Viterbi(tsls.Index(tables.tree_sequence()))
         h = np.array([1, 1, 1], dtype=np.int8)
-        match = hmm.viterbi(h, r, 1e-20)
+        match = viterbi.run(h, r, 1e-20)
         assert list(match.parent[::-1]) == [a, b]
         assert list(match.left[::-1]) == [0, 20]

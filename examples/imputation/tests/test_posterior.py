@@ -60,9 +60,8 @@ def dense_allele_probabilities(index, forward, backward):
 
 def check(ts, h, *, recombination=1e-2, mismatch=1e-2, alleles=None):
     index = tsls.Index(ts, alleles=alleles)
-    hmm = tsls.Hmm(index)
-    forward = hmm.forward_matrix(h, recombination, mismatch)
-    backward = hmm.backward_matrix(
+    forward = tsls.Forward(index).run(h, recombination, mismatch)
+    backward = tsls.Backward(index).run(
         h, recombination, mismatch, forward.normalisation_factor
     )
     P, total = posterior.allele_probabilities(
@@ -215,17 +214,16 @@ class TestImpute:
         sites at once.
         """
         index = tsls.Index(ts)
-        hmm = tsls.Hmm(index)
+        forward = tsls.Forward(index)
+        backward = tsls.Backward(index)
         arrays = posterior.tree_arrays(index)
         Q = []
         log_likelihood = []
         for h in H:
-            forward = hmm.forward_matrix(h, recombination, mismatch)
-            backward = hmm.backward_matrix(
-                h, recombination, mismatch, forward.normalisation_factor
-            )
-            Q.append(posterior.allele_probabilities(arrays, forward, backward)[0])
-            log_likelihood.append(forward.log_likelihood)
+            fm = forward.run(h, recombination, mismatch)
+            bm = backward.run(h, recombination, mismatch, fm.normalisation_factor)
+            Q.append(posterior.allele_probabilities(arrays, fm, bm)[0])
+            log_likelihood.append(fm.log_likelihood)
         return np.array(Q), np.array(log_likelihood)
 
     @pytest.mark.parametrize("num_threads", [0, 2])

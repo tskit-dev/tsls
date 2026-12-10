@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 ALLELES = ("A", "C", "G", "T")
 NUM_ALLELES = len(ALLELES)
 MODELS = ("all_nodes", "tree_nodes", "conserving")
-# The model of the tsls.Hmm that the tests run, which --model sets
+# The likelihood model of tsls that the tests run, which --model sets
 MODEL = "all_nodes"
 
 
@@ -140,33 +140,24 @@ def n_weighted_rho(rho, n):
 
 class Matcher:
     """
-    A tsls.Hmm with the parameters of a model, which are arguments of each
-    run of the Hmm. num_nodes is the number of nodes that a recombination
-    chooses among in the model of the Hmm: a number, or an array with one
-    for each site.
+    The tsls.Viterbi, tsls.Forward and tsls.Backward of MODEL for an index,
+    with the parameters of a model, which are arguments of each of their
+    runs. num_nodes is the number of nodes that a recombination chooses
+    among in MODEL: a number, or an array with one for each site.
     """
 
-    def __init__(self, hmm, recombination, mismatch, num_nodes):
-        self.hmm = hmm
+    def __init__(self, index, recombination, mismatch, num_nodes):
+        self.viterbi = tsls.Viterbi(index, model=MODEL)
+        self.forward = tsls.Forward(index, model=MODEL)
+        self.backward = tsls.Backward(index, model=MODEL)
         self.recombination = recombination
         self.mismatch = mismatch
         self.num_nodes = num_nodes
 
-    def viterbi(self, h):
-        return self.hmm.viterbi(h, self.recombination, self.mismatch)
-
-    def forward_matrix(self, h):
-        return self.hmm.forward_matrix(h, self.recombination, self.mismatch)
-
-    def backward_matrix(self, h, normalisation_factor):
-        return self.hmm.backward_matrix(
-            h, self.recombination, self.mismatch, normalisation_factor
-        )
-
 
 def make_matcher(ts, mu, rho, *, weight_by_n=True, index=None):
     """
-    Return a Matcher for the Hmm of MODEL. With weight_by_n=False, rho is
+    Return a Matcher for MODEL. With weight_by_n=False, rho is
     the recombination of an engine that does not divide by n, as in sc2ts.
     tsls always divides by n, the number of nodes of the model, so we give
     it the recombination probability with the same switch odds. This gives
@@ -178,7 +169,7 @@ def make_matcher(ts, mu, rho, *, weight_by_n=True, index=None):
     num_nodes = ts.num_nodes if MODEL == "all_nodes" else index.num_tree_nodes
     if not weight_by_n:
         rho = tsls.recombination_probability(rho, num_nodes)
-    return Matcher(tsls.Hmm(index, model=MODEL), rho, mu, num_nodes)
+    return Matcher(index, rho, mu, num_nodes)
 
 
 def viterbi(am, ts, h):
@@ -186,10 +177,21 @@ def viterbi(am, ts, h):
     Return the (path, match) tuple, where path[j] is the node copied at
     site j and match is the tsls.ViterbiMatch.
     """
-    match = am.viterbi(h.astype(np.int8))
+    match = am.viterbi.run(h.astype(np.int8), am.recombination, am.mismatch)
     index = np.argsort(match.left)
     segment = np.searchsorted(match.left[index], ts.sites_position, side="right") - 1
     return match.parent[index][segment], match
+
+
+def forward_backward(am, h):
+    """
+    Return the (fm, bm) tuple of the forward and backward matrices of the
+    haplotype, which are tsls.CompressedMatrix objects.
+    """
+    h = h.astype(np.int8)
+    fm = am.forward.run(h, am.recombination, am.mismatch)
+    bm = am.backward.run(h, am.recombination, am.mismatch, fm.normalisation_factor)
+    return fm, bm
 
 
 def posterior(am, h):
@@ -197,8 +199,7 @@ def posterior(am, h):
     Return the (P, log_likelihood) tuple, where P is the dense
     (num_sites, num_nodes) matrix of posterior probabilities.
     """
-    fm = am.forward_matrix(h.astype(np.int8))
-    bm = am.backward_matrix(h.astype(np.int8), fm.normalisation_factor)
+    fm, bm = forward_backward(am, h)
     return fm.decode() * bm.decode(), fm.log_likelihood
 
 
@@ -833,8 +834,7 @@ class Numerics(Test):
                     if weight_by_n:
                         rho = n_weighted_rho(rho, ts.num_nodes)
                     am = make_matcher(ts, mu, rho, weight_by_n=weight_by_n)
-                    fm = am.forward_matrix(h.astype(np.int8))
-                    bm = am.backward_matrix(h.astype(np.int8), fm.normalisation_factor)
+                    fm, bm = forward_backward(am, h)
                     max_error = 0
                     for (_, f), (_, b) in zip(
                         iter_decoded_sites(fm), iter_decoded_sites(bm)
@@ -890,7 +890,7 @@ class Numerics(Test):
             mu = 10 ** rng.uniform(-3, np.log10(0.2))
             weight_by_n = bool(rng.integers(0, 2))
             am = make_matcher(ts, mu, rho, weight_by_n=weight_by_n)
-            # The reference runs the model of the Hmm with its probabilities
+            # The reference runs MODEL with the probabilities of the Matcher
             n, forced = reference.model_arguments(present, MODEL)
             m = ts.num_sites
             rho_a = np.broadcast_to(am.recombination, m)
@@ -900,8 +900,7 @@ class Numerics(Test):
             h_missing = A[:, u].copy()
             h_missing[rng.random(m) < 0.2] = -1
             for h in [A[:, u].copy(), h_random, h_missing]:
-                fm = am.forward_matrix(h)
-                bm = am.backward_matrix(h, fm.normalisation_factor)
+                fm, bm = forward_backward(am, h)
                 args = (A, present, continuous, h, rho_a, mu_a, NUM_ALLELES, n)
                 F, c = reference.forward(*args, forced=forced)
                 B = reference.backward(*args, c, forced=forced)

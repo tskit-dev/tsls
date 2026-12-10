@@ -8,16 +8,19 @@ import tsls
 
 # The names tsinfer and sc2ts use, and the rest of the API.
 API = [
+    "Backward",
     "CompressedMatrix",
-    "Hmm",
+    "Forward",
     "Index",
     "LibraryError",
     "MISSING_DATA",
     "MatchImpossible",
     "MatchingManager",
     "SampledPath",
+    "Sampler",
     "Sweep",
     "THRESHOLD_TOLERANCE",
+    "Viterbi",
     "ViterbiMatch",
     "__version__",
     "mismatch_odds",

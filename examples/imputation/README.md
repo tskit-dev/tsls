@@ -1,8 +1,8 @@
 # Genotype imputation with the forward and backward algorithms
 
-An application of `tsls.Hmm.forward_matrix`, `tsls.Hmm.backward_matrix`
-and `tsls.Sweep` to real data. Individuals of the 1000 Genomes Project are
-left with their alleles at the sites of a pretend genotyping array, and
+An application of `tsls.Forward`, `tsls.Backward` and `tsls.Sweep` to
+real data. Individuals of the 1000 Genomes Project are left with their
+alleles at the sites of a pretend genotyping array, and
 the rest are imputed against tsinfer's tree sequence of chromosome 20p.
 The results are scored against the true alleles, with Beagle 5.5
 alongside.
@@ -79,9 +79,9 @@ simulations (`tests/test_posterior.py`).
 
 ### Summing without the matrices
 
-`tsls.Sweep.allele_probabilities` gets the same probabilities in two
-passes over the sites (`lib/hmm.c`). It rests on the untyped sites, which
-are 98.7% of the sites here.
+`tsls.Sweep.run` gets the same probabilities in two passes over the
+sites (`lib/hmm.c`). It rests on the untyped sites, which are 98.7% of
+the sites here.
 
 - **A missing site applies one map to every node.** Every node has the
   same emission there, so the forward value of each node that stays in
@@ -168,10 +168,9 @@ margin of extra sites on each side whose results are discarded. The
 window that fits in memory, so the example runs all the sites of the
 dataset in one window, and the dataset is small enough for that.
 
-`posterior.impute` takes the method, "matrices" or "sweep". With the
-matrices the haplotypes run through a `tsls.MatchingManager`, which has a
-`tsls.Hmm` for each thread. With the sweep they run in a pool of threads
-with a `tsls.Sweep` each.
+`posterior.impute` takes the method, "matrices" or "sweep". The
+haplotypes run in a pool of threads: with the matrices each thread has a
+`tsls.Forward` and a `tsls.Backward`, and with the sweep a `tsls.Sweep`.
 
 ## Data
 
@@ -397,8 +396,8 @@ index of the panel is another 200 MB, shared by the threads.
   is 0.015 s each. It runs its HMM on the 258 typed sites and
   interpolates between them. The sweep's four sums are that
   interpolation done exactly, for nodes that come and go.
-- **One haplotype at a time.** `tsls.Sweep.allele_probabilities` takes a
-  haplotype, and each one changes the tree and walks to the root again.
+- **One haplotype at a time.** `tsls.Sweep.run` takes a haplotype, and
+  each one changes the tree and walks to the root again.
 - **The C is little faster than the numba was** (0.31 s against 0.35 s):
   the time is in the passes over the nodes at the typed sites, which are
   the same loops in both.
@@ -446,7 +445,7 @@ What would make it faster, most promising first:
 
 ## Not done
 
-- A batch of haplotypes in one call of `tsls.Sweep.allele_probabilities`.
+- A batch of haplotypes in one call of `tsls.Sweep.run`.
 - The rates with all 100 targets: the grid is on 10 of them.
 - A panel inferred without the targets.
 - The panel of ancestors alone (`impute.py grid --ancestors-only`), which

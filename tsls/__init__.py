@@ -6,12 +6,15 @@ from _tsls import MISSING_DATA, LibraryError, MatchImpossible
 
 from ._version import __version__
 from .matching import (
+    Backward,
     CompressedMatrix,
-    Hmm,
+    Forward,
     Index,
     MatchingManager,
     SampledPath,
+    Sampler,
     Sweep,
+    Viterbi,
     ViterbiMatch,
 )
 from .model import (
@@ -28,14 +31,17 @@ from .model import (
 __all__ = [
     "MISSING_DATA",
     "THRESHOLD_TOLERANCE",
+    "Backward",
     "CompressedMatrix",
-    "Hmm",
+    "Forward",
     "Index",
     "LibraryError",
     "MatchImpossible",
     "MatchingManager",
     "SampledPath",
+    "Sampler",
     "Sweep",
+    "Viterbi",
     "ViterbiMatch",
     "__version__",
     "mismatch_odds",

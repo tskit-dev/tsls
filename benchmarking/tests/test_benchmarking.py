@@ -212,7 +212,7 @@ class TestMatcher:
         m = matcher.Matcher(ts, mu=mu, rho=rho)
         assert m.model is None
         assert m.num_nodes == ts.num_nodes
-        assert m.make_hmm().model == "all_nodes"
+        assert m.make_viterbi().model == "all_nodes"
 
     @pytest.mark.parametrize("model", ["all_nodes", "tree_nodes", "conserving"])
     def test_model(self, ts, query_set, model):
@@ -222,7 +222,7 @@ class TestMatcher:
         mu, rho = matcher.solve_num_mismatches(3)
         base = matcher.Matcher(ts, mu=mu, rho=rho)
         m = matcher.Matcher(ts, mu=mu, rho=rho, model=model)
-        assert m.make_hmm().model == model
+        assert m.make_viterbi().model == model
         num_nodes = np.broadcast_to(m.num_nodes, ts.num_sites)
         if model == "all_nodes":
             assert np.all(num_nodes == ts.num_nodes)
@@ -295,7 +295,7 @@ class TestMatcher:
         n_0 = np.broadcast_to(n, m)[0]
         start_weight = (1 - rho + rho * num_tree_nodes[0] / n_0) / n_0
         spans = matcher.NodeSpans(ts) if model == "conserving" else None
-        hmm = tsls.Hmm(index, model=model)
+        viterbi = tsls.Viterbi(index, model=model)
         rng = np.random.default_rng(11)
         G = ts.genotype_matrix()
         num_forced = 0
@@ -308,7 +308,7 @@ class TestMatcher:
             h[flip] = 1 - h[flip]
             r = np.full(m, rho)
             mu = np.full(m, 0.05)
-            match = hmm.viterbi_matrix(h, r, mu)
+            match = viterbi.run_matrix(h, r, mu)
             arguments = dict(rho=r, mu=mu, n=n, num_alleles=np.full(m, 2))
             path = (h, match.matched_haplotype, match.left[::-1], ts.sites_position)
             value = matcher.model_path_log_likelihood(

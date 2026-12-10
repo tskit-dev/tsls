@@ -30,10 +30,10 @@ either.
 
 - `bench.py`: the main benchmark. It matches the queries of each workload
   (listed in `bench.WORKLOADS`) several times, keeps the best time for each,
-  and prints a markdown table of the time, the HMM's memory and traceback
-  size, and for the tsinfer workloads the number of queries for which tsls
-  found tsinfer's path. Run it on an otherwise idle machine, pinned to one
-  core:
+  and prints a markdown table of the time, the Viterbi's memory and
+  traceback size, and for the tsinfer workloads the number of queries for
+  which tsls found tsinfer's path. Run it on an otherwise idle machine,
+  pinned to one core:
 
   ```
   taskset -c 3 uv run python bench.py
@@ -49,7 +49,7 @@ either.
   `profile_samples.py` (chr20p samples) or `profile_sc2ts.py` (sc2ts
   queries), pinned to one core, keeping the best time per query, and
   checks that the paths are the same.
-- `callgrind.py measure`: counts the instructions in `Hmm.viterbi` on the
+- `callgrind.py measure`: counts the instructions in `Viterbi.run` on the
   tsinfer workloads, with setup run uninstrumented, optionally against the
   counts of another build (`--baseline-dir`).
 
