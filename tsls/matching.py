@@ -793,7 +793,7 @@ class Sweep(_tsls.Sweep):
             sum of its logs is the log likelihood.
         :raises tsls.MatchImpossible: If the haplotype has a likelihood of zero.
         """
-        return super().allele_probabilities(
+        return super().run(
             h,
             _site_rate(recombination, self.index.ts.num_sites),
             _site_rate(mismatch, self.index.ts.num_sites),

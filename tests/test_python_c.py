@@ -80,11 +80,11 @@ def tables_dict(ts):
 def viterbi(index, h):
     """
     Return the (left, right, parent, matched) tuple for the Viterbi path
-    of the haplotype in a new Hmm for the index.
+    of the haplotype in a new Viterbi for the index.
     """
     m = len(index.num_alleles)
     rate = np.full(m, 0.01)
-    result = _tsls.Hmm(index).viterbi(np.array(h, dtype=np.int8), rate, rate, 0, m)
+    result = _tsls.Viterbi(index).run(np.array(h, dtype=np.int8), rate, rate, 0, m)
     path_length, left, right, parent, matched = result[:5]
     return left[:path_length], right[:path_length], parent[:path_length], matched
 
@@ -260,7 +260,7 @@ class TestIndex:
         with pytest.raises(SystemError, match="not initialised"):
             _ = index.num_tree_nodes
         with pytest.raises(SystemError, match="not initialised"):
-            _tsls.Hmm(index)
+            _tsls.Viterbi(index)
         with pytest.raises(SystemError, match="not initialised"):
             _tsls.Sweep(index)
 
@@ -428,23 +428,24 @@ def certain_recombination_norm(num_nodes):
     return norm
 
 
-def run_method(hmm, method, h, recombination=RATE, mismatch=RATE, **kwargs):
-    """
-    Run the specified method of the Hmm on the haplotype over all the
-    sites, with the arguments that the method takes.
-    """
-    args = [h, recombination, mismatch]
-    if method in ("viterbi", "viterbi_matrix"):
-        args.extend([0, NUM_SITES])
-    elif method == "backward_matrix":
-        norm = hmm.forward_matrix(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)[0]
-        args.append(norm)
-    return getattr(hmm, method)(*args, **kwargs)
-
-
-METHODS = ["viterbi", "viterbi_matrix", "forward_matrix", "backward_matrix"]
+# The methods that run an algorithm on a haplotype, by the names that the
+# tests give them: the type and the name of its method
+ALGORITHMS = {
+    "viterbi": (_tsls.Viterbi, "run"),
+    "viterbi_matrix": (_tsls.Viterbi, "run_matrix"),
+    "sampler": (_tsls.Sampler, "run"),
+    "forward": (_tsls.Forward, "run"),
+    "backward": (_tsls.Backward, "run"),
+}
+METHODS = list(ALGORITHMS)
 VITERBI_METHODS = ["viterbi", "viterbi_matrix"]
-MATRIX_METHODS = ["forward_matrix", "backward_matrix"]
+# The methods that take a range of sites and return a path
+PATH_METHODS = ["viterbi", "viterbi_matrix", "sampler"]
+MATRIX_METHODS = ["forward", "backward"]
+# The types whose state can be checked as they run, and all the types
+CHECKED_TYPES = [_tsls.Viterbi, _tsls.Sampler, _tsls.Forward, _tsls.Backward]
+TYPES = [*CHECKED_TYPES, _tsls.Sweep]
+# The statistics that a Viterbi run returns, in order
 STATISTICS = [
     "mean_traceback_size",
     "mean_num_values",
@@ -452,8 +453,72 @@ STATISTICS = [
     "mean_num_updated",
     "mean_delta_size",
     "num_sparse_sites",
-    "total_memory",
 ]
+
+
+def make_method(index, method, **kwargs):
+    """
+    Return the specified method of a new object for the index.
+    """
+    cls, name = ALGORITHMS[method]
+    return getattr(cls(index, **kwargs), name)
+
+
+def forward_norm():
+    """
+    Return the normalisation factors of the forward algorithm for the
+    haplotype of node 1 in example_index.
+    """
+    forward = _tsls.Forward(example_index())
+    return forward.run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)[0]
+
+
+def run_method(run, method, h, recombination=RATE, mismatch=RATE, **kwargs):
+    """
+    Run the method, as make_method returns it, on the haplotype over all
+    the sites, with the arguments that the method takes.
+    """
+    args = [h, recombination, mismatch]
+    if method in PATH_METHODS:
+        args.extend([0, NUM_SITES])
+        if method == "sampler":
+            kwargs.setdefault("seed", 1)
+    elif method == "backward":
+        args.append(forward_norm())
+    return run(*args, **kwargs)
+
+
+def run_object(algorithm, h, recombination=RATE, mismatch=RATE):
+    """
+    Run an object of any of TYPES on the haplotype over all the sites.
+    """
+    for method, (cls, name) in ALGORITHMS.items():
+        if isinstance(algorithm, cls):
+            run = getattr(algorithm, name)
+            return run_method(run, method, h, recombination, mismatch)
+    return algorithm.run(h, recombination, mismatch)
+
+
+def assert_results_equal(result, expected):
+    """
+    Check that two results of a run are equal: tuples of numbers, arrays
+    and tuples of these.
+    """
+    assert len(result) == len(expected)
+    if isinstance(result[0], int):
+        # A path, in arrays with room for a segment for each site: those of
+        # a Sampler, or those of a Viterbi, which has left_min and left_max
+        assert result[0] == expected[0]
+        arrays = [1, 2, 3] if len(result) == 6 else [1, 2, 3, 5, 6]
+        result, expected = (
+            [x[: r[0]] if j in arrays else x for j, x in enumerate(r)]
+            for r in (result, expected)
+        )
+    for a, b in zip(result, expected):
+        if isinstance(a, tuple):
+            assert_results_equal(a, b)
+        else:
+            np.testing.assert_array_equal(a, b)
 
 
 def assert_compressed_matrix(matrix, *, with_flags):
@@ -484,133 +549,348 @@ def assert_compressed_matrix(matrix, *, with_flags):
         assert np.all((flags == 0) | (flags == 1))
 
 
-class TestHmm:
+class TestAlgorithms:
     """
-    Tests for the Hmm C Python interface.
+    Tests for what the types of the algorithms share in the C Python
+    interface: their constructors, and the haplotype and rates of a run.
     """
 
-    def test_no_arguments(self):
+    @pytest.mark.parametrize("cls", TYPES)
+    def test_no_arguments(self, cls):
         with pytest.raises(TypeError):
-            _tsls.Hmm()
+            cls()
 
+    @pytest.mark.parametrize("cls", TYPES)
     @pytest.mark.parametrize("index", [None, 1, "index", {}, tskit.TableCollection(1)])
-    def test_index_not_an_index(self, index):
+    def test_index_not_an_index(self, cls, index):
         with pytest.raises(TypeError):
-            _tsls.Hmm(index)
+            cls(index)
 
-    def test_tables_not_an_index(self):
+    @pytest.mark.parametrize("cls", TYPES)
+    def test_tables_not_an_index(self, cls):
         with pytest.raises(TypeError):
-            _tsls.Hmm(tables_dict(example_ts()))
+            cls(tables_dict(example_ts()))
 
-    def test_index_keyword(self):
-        hmm = _tsls.Hmm(index=example_index())
-        result = hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
-        assert list(result[3][: result[0]]) == [1]
+    @pytest.mark.parametrize("cls", TYPES)
+    def test_index_keyword(self, cls):
+        h = haplotype(NODE_HAPLOTYPES[1])
+        result = run_object(cls(index=example_index()), h)
+        assert_results_equal(result, run_object(cls(example_index()), h))
 
+    @pytest.mark.parametrize("cls", TYPES)
     @pytest.mark.parametrize(
         "name", ["num_threads", "sparse", "count_distinct", "sparse_min_sites"]
     )
-    def test_unknown_keyword(self, name):
+    def test_unknown_keyword(self, cls, name):
         with pytest.raises(TypeError):
-            _tsls.Hmm(example_index(), **{name: 1})
+            cls(example_index(), **{name: 1})
 
-    def test_bad_extended_checks_type(self):
+    def test_sweep_no_extended_checks(self):
+        with pytest.raises(TypeError):
+            _tsls.Sweep(example_index(), extended_checks=1)
+
+    @pytest.mark.parametrize("cls", CHECKED_TYPES)
+    def test_bad_extended_checks_type(self, cls):
         for bad_value in ["x", None, 1.5, []]:
             with pytest.raises(TypeError):
-                _tsls.Hmm(example_index(), extended_checks=bad_value)
+                cls(example_index(), extended_checks=bad_value)
 
+    @pytest.mark.parametrize("cls", CHECKED_TYPES)
     @pytest.mark.parametrize("extended_checks", [0, 1, False, True])
-    def test_extended_checks(self, extended_checks):
-        # The checks make no difference to the paths
+    def test_extended_checks(self, cls, extended_checks):
+        # The checks make no difference to the results
         index = example_index()
-        hmm = _tsls.Hmm(index, extended_checks=extended_checks)
-        for node, h in NODE_HAPLOTYPES.items():
-            path_length, left, right, parent, matched = hmm.viterbi(
-                haplotype(h), RATE, RATE, 0, NUM_SITES
-            )[:5]
-            assert path_length == 1
-            assert left[0] == 0
-            assert right[0] == 8
-            assert parent[0] in SAME_HAPLOTYPE[node]
-            assert list(matched) == h
+        algorithm = cls(index, extended_checks=extended_checks)
+        for h in NODE_HAPLOTYPES.values():
+            result = run_object(algorithm, haplotype(h))
+            assert_results_equal(result, run_object(cls(index), haplotype(h)))
 
+    @pytest.mark.parametrize("cls", CHECKED_TYPES)
+    def test_positional_arguments(self, cls):
+        # The index, extended_checks and the model
+        h, recombination, mismatch = certain_recombination()
+        index = isolated_node_index()
+        result = run_object(
+            cls(index, 1, _tsls.MODEL_TREE_NODES), h, recombination, mismatch
+        )
+        expected = run_object(
+            cls(index, model=_tsls.MODEL_TREE_NODES), h, recombination, mismatch
+        )
+        assert_results_equal(result, expected)
+        with pytest.raises(TypeError):
+            cls(index, 1, _tsls.MODEL_TREE_NODES, 0)
+
+    def test_sweep_positional_arguments(self):
+        h, recombination, mismatch = certain_recombination()
+        index = isolated_node_index()
+        sweep = _tsls.Sweep(index, _tsls.MODEL_TREE_NODES)
+        norm = sweep.run(h, recombination, mismatch)[1]
+        np.testing.assert_allclose(norm, certain_recombination_norm(NUM_NODES))
+        with pytest.raises(TypeError):
+            _tsls.Sweep(index, _tsls.MODEL_TREE_NODES, 0)
+
+    @pytest.mark.parametrize("cls", TYPES)
     @pytest.mark.parametrize(("model", "num_nodes"), MODEL_NUM_NODES)
-    def test_model(self, model, num_nodes):
+    def test_model(self, cls, model, num_nodes):
+        # With a certain recombination, each algorithm shows the number of
+        # nodes that a recombination chooses among
         index = isolated_node_index()
         assert list(index.num_tree_nodes) == [NUM_NODES] * NUM_SITES
-        hmm = _tsls.Hmm(index, model=model)
-        norm = hmm.forward_matrix(*certain_recombination())[0]
-        np.testing.assert_allclose(norm, certain_recombination_norm(num_nodes))
+        h, recombination, mismatch = certain_recombination()
+        algorithm = cls(index, model=model)
+        expected = certain_recombination_norm(num_nodes)
+        if cls is _tsls.Viterbi:
+            # The largest value at a site is that of one node
+            result = algorithm.run_matrix(h, recombination, mismatch, 0, NUM_SITES)
+            np.testing.assert_allclose(result[8][0], expected / NUM_NODES)
+        elif cls is _tsls.Sampler:
+            result = algorithm.run(h, recombination, mismatch, 0, NUM_SITES, seed=1)
+            np.testing.assert_allclose(result[5], np.sum(np.log(expected)), atol=1e-12)
+        elif cls is _tsls.Forward:
+            norm = algorithm.run(h, recombination, mismatch)[0]
+            np.testing.assert_allclose(norm, expected)
+        elif cls is _tsls.Backward:
+            # Unscaled, the value of each node at a site is the probability
+            # of staying in the trees at the sites after it
+            norm, offsets, nodes, values = algorithm.run(
+                h, recombination, mismatch, np.ones(NUM_SITES)
+            )
+            for j in range(NUM_SITES):
+                np.testing.assert_allclose(
+                    values[offsets[j] : offsets[j + 1]],
+                    (NUM_NODES / num_nodes) ** (NUM_SITES - 1 - j),
+                )
+        else:
+            norm = algorithm.run(h, recombination, mismatch)[1]
+            np.testing.assert_allclose(norm, expected)
 
-    def test_default_model(self):
+    @pytest.mark.parametrize("cls", TYPES)
+    def test_default_model(self, cls):
         index = isolated_node_index()
-        norms = [
-            hmm.forward_matrix(*certain_recombination())[0]
-            for hmm in [_tsls.Hmm(index), _tsls.Hmm(index, model=_tsls.MODEL_ALL_NODES)]
+        h, recombination, mismatch = certain_recombination()
+        results = [
+            run_object(algorithm, h, recombination, mismatch)
+            for algorithm in [cls(index), cls(index, model=_tsls.MODEL_ALL_NODES)]
         ]
-        np.testing.assert_array_equal(norms[0], norms[1])
+        assert_results_equal(results[0], results[1])
 
+    @pytest.mark.parametrize("cls", TYPES)
     @pytest.mark.parametrize("model", BAD_MODELS)
-    def test_bad_model(self, model):
+    def test_bad_model(self, cls, model):
         with pytest.raises(ValueError, match="Bad parameter value"):
-            _tsls.Hmm(example_index(), model=model)
+            cls(example_index(), model=model)
 
+    @pytest.mark.parametrize("cls", TYPES)
     @pytest.mark.parametrize("model", ["all_nodes", None, 1.5, []])
-    def test_bad_model_type(self, model):
+    def test_bad_model_type(self, cls, model):
         with pytest.raises(TypeError):
-            _tsls.Hmm(example_index(), model=model)
+            cls(example_index(), model=model)
 
-    def test_bad_model_not_initialised(self):
-        hmm = _tsls.Hmm.__new__(_tsls.Hmm)
+    @pytest.mark.parametrize("cls", TYPES)
+    def test_bad_model_not_initialised(self, cls):
+        algorithm = cls.__new__(cls)
         with pytest.raises(ValueError, match="Bad parameter value"):
-            hmm.__init__(example_index(), model=BAD_MODELS[0])
-        with pytest.raises(SystemError, match="not initialised"):
-            hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
+            algorithm.__init__(example_index(), model=BAD_MODELS[0])
+        with pytest.raises(SystemError, match=f"{cls.__name__} not initialised"):
+            run_object(algorithm, haplotype(NODE_HAPLOTYPES[1]))
 
-    def test_keeps_index(self):
-        # The Hmm has a reference to its Index
-        hmm = _tsls.Hmm(example_index())
-        result = hmm.viterbi(haplotype(NODE_HAPLOTYPES[0]), RATE, RATE, 0, NUM_SITES)
-        assert list(result[3][: result[0]]) == [0]
-
-    def test_many_hmms_for_an_index(self):
+    @pytest.mark.parametrize("cls", TYPES)
+    def test_many_objects_for_an_index(self, cls):
+        # Each has a reference to the Index
         index = example_index()
-        hmms = [_tsls.Hmm(index) for _ in range(5)]
+        algorithms = [cls(index) for _ in range(5)]
         h = haplotype(NODE_HAPLOTYPES[1])
         del index
-        for hmm in hmms:
-            result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
+        expected = run_object(algorithms[0], h)
+        for algorithm in algorithms:
+            assert_results_equal(run_object(algorithm, h), expected)
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_uninitialised(self, method):
+        cls, name = ALGORITHMS[method]
+        run = getattr(cls.__new__(cls), name)
+        with pytest.raises(SystemError, match=f"{cls.__name__} not initialised"):
+            run_method(run, method, haplotype(NODE_HAPLOTYPES[1]))
+
+    def test_sweep_uninitialised(self):
+        sweep = _tsls.Sweep.__new__(_tsls.Sweep)
+        with pytest.raises(SystemError, match="Sweep not initialised"):
+            sweep.run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
+
+    @pytest.mark.parametrize("cls", TYPES)
+    def test_failed_init(self, cls):
+        # An object is not initialised if its arguments are not parsed
+        algorithm = cls.__new__(cls)
+        with pytest.raises(TypeError):
+            algorithm.__init__(None)
+        with pytest.raises(SystemError, match="not initialised"):
+            run_object(algorithm, haplotype(NODE_HAPLOTYPES[1]))
+
+    @pytest.mark.parametrize("method", PATH_METHODS)
+    @pytest.mark.parametrize(
+        ("seed", "error"),
+        [(-1, OverflowError), (2**64, OverflowError), (1.5, TypeError)],
+    )
+    def test_bad_seed(self, method, seed, error):
+        run = make_method(example_index(), method)
+        with pytest.raises(error):
+            run([0] * NUM_SITES, RATE, RATE, 0, NUM_SITES, seed=seed)
+
+    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize(
+        "name", ["likelihood_threshold", "relative_prune_threshold"]
+    )
+    def test_no_other_thresholds(self, method, name):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(TypeError):
+            run_method(run, method, h, **{name: 0.5})
+
+    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
+    def test_haplotype_size(self, method, size):
+        run = make_method(example_index(), method)
+        with pytest.raises(ValueError, match="haplotype"):
+            run_method(run, method, np.zeros(size, dtype=np.int8))
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_bad_haplotype(self, method):
+        run = make_method(example_index(), method)
+        for bad_value in [
+            np.zeros((NUM_SITES, 1), dtype=np.int8),
+            ["A", "C", "G"],
+            0,
+            None,
+        ]:
+            with pytest.raises(ValueError):
+                run_method(run, method, bad_value)
+
+    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("allele", [-2, -128, 2, 127])
+    def test_bad_haplotype_allele(self, method, allele):
+        # The first site has two alleles
+        run = make_method(example_index(), method)
+        with pytest.raises(ValueError, match="Haplotype allele"):
+            run_method(run, method, haplotype([allele, 0, 0]))
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_haplotype_allele_out_of_range(self, method):
+        run = make_method(example_index(), method)
+        for bad_value in [128, -129, 2**40]:
+            with pytest.raises((ValueError, OverflowError)):
+                run_method(run, method, [bad_value, 0, 0])
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_missing_data(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype([_tsls.MISSING_DATA] * NUM_SITES)
+        result = run_method(run, method, h)
+        if method in VITERBI_METHODS:
+            # Any node matches, and the path gives its haplotype
+            path_length, _, _, parent, matched = result[:5]
+            assert path_length == 1
+            assert list(matched) == ALL_NODE_HAPLOTYPES[parent[0]]
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_haplotype_array_like(self, method):
+        run = make_method(example_index(), method)
+        expected = run_method(run, method, haplotype(NODE_HAPLOTYPES[0]))
+        spaced = np.zeros(2 * NUM_SITES, dtype=np.int8)
+        spaced[::2] = NODE_HAPLOTYPES[0]
+        read_only = haplotype(NODE_HAPLOTYPES[0])
+        read_only.flags.writeable = False
+        for h in [NODE_HAPLOTYPES[0], tuple(NODE_HAPLOTYPES[0]), spaced[::2], read_only]:
+            result = run_method(run, method, h)
+            if method in VITERBI_METHODS:
+                assert list(result[3][: result[0]]) == [0]
+                assert list(result[4]) == NODE_HAPLOTYPES[0]
+            else:
+                assert_results_equal(result, expected)
+
+    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("dtype", [np.int16, np.int64, np.uint8, np.float64])
+    def test_haplotype_dtype(self, method, dtype):
+        # An array must have a type that is cast to int8 without loss
+        run = make_method(example_index(), method)
+        with pytest.raises(TypeError, match="Cannot cast"):
+            run_method(run, method, np.array(NODE_HAPLOTYPES[0], dtype=dtype))
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_arguments_not_changed(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        recombination = np.full(NUM_SITES, 0.02)
+        mismatch = np.full(NUM_SITES, 0.03)
+        run_method(run, method, h, recombination, mismatch)
+        assert list(h) == NODE_HAPLOTYPES[0]
+        assert np.all(recombination == 0.02)
+        assert np.all(mismatch == 0.03)
+
+    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("name", ["recombination", "mismatch"])
+    @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
+    def test_rate_size(self, method, name, size):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(ValueError, match=f"Size of {name} array"):
+            run_method(run, method, h, **{name: np.full(size, 0.01)})
+
+    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("name", ["recombination", "mismatch"])
+    def test_bad_rate(self, method, name):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        # The rates are arrays: a number is not a rate for every site
+        for bad_value in [
+            0.01,
+            np.full((NUM_SITES, 1), 0.01),
+            ["a", "b", "c"],
+            None,
+        ]:
+            with pytest.raises(ValueError):
+                run_method(run, method, h, **{name: bad_value})
+
+    @pytest.mark.parametrize("method", METHODS)
+    def test_rate_array_like(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        expected = run_method(run, method, h)
+        spaced = np.zeros(2 * NUM_SITES)
+        spaced[::2] = RATE
+        for rate in [list(RATE), tuple(RATE), RATE.astype(np.float32), spaced[::2]]:
+            result = run_method(run, method, h, rate, rate)
+            if method in VITERBI_METHODS:
+                assert list(result[3][: result[0]]) == [0]
+            elif not isinstance(rate, np.ndarray) or rate.dtype == np.float64:
+                assert_results_equal(result, expected)
+
+    @pytest.mark.parametrize(
+        "method", ["viterbi", "viterbi_matrix", "sampler", "forward"]
+    )
+    def test_match_impossible(self, method):
+        # No node has G at the first site, and there is no mismatch
+        run = make_method(acgt_index(), method)
+        h = haplotype([ACGT.index("G"), 0, 0])
+        zero = np.zeros(NUM_SITES)
+        with pytest.raises(_tsls.MatchImpossible):
+            run_method(run, method, h, RATE, zero)
+        # The object can be used after the error
+        result = run_method(run, method, haplotype(ACGT_NODE_HAPLOTYPES[1]), RATE, zero)
+        if method in VITERBI_METHODS:
             assert list(result[3][: result[0]]) == [1]
 
-    def test_uninitialised(self):
-        hmm = _tsls.Hmm.__new__(_tsls.Hmm)
-        h = haplotype(NODE_HAPLOTYPES[1])
-        with pytest.raises(SystemError, match="not initialised"):
-            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
-        with pytest.raises(SystemError, match="not initialised"):
-            hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES)
-        with pytest.raises(SystemError, match="not initialised"):
-            hmm.forward_matrix(h, RATE, RATE)
-        with pytest.raises(SystemError, match="not initialised"):
-            hmm.backward_matrix(h, RATE, RATE, np.ones(NUM_SITES))
-        for name in STATISTICS:
-            with pytest.raises(SystemError, match="not initialised"):
-                getattr(hmm, name)
 
-    def test_failed_init(self):
-        # The Hmm is not initialised if its arguments are not parsed
-        hmm = _tsls.Hmm.__new__(_tsls.Hmm)
-        with pytest.raises(TypeError):
-            hmm.__init__(None)
-        with pytest.raises(SystemError, match="not initialised"):
-            _ = hmm.total_memory
+class TestViterbi:
+    """
+    Tests for the Viterbi C Python interface.
+    """
 
-    def test_viterbi(self):
-        hmm = _tsls.Hmm(example_index())
-        result = hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
+    def test_run(self):
+        viterbi = _tsls.Viterbi(example_index())
+        result = viterbi.run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
         assert isinstance(result, tuple)
-        assert len(result) == 7
-        path_length, left, right, parent, matched, left_min, left_max = result
+        assert len(result) == 8
+        path_length, left, right, parent, matched, left_min, left_max = result[:7]
         assert isinstance(path_length, int)
         assert path_length == 1
         # The arrays have room for a path with an edge for each site
@@ -634,13 +914,14 @@ class TestHmm:
         assert left_min[0] == 0
         assert left_max[0] == 0
 
-    def test_viterbi_recombinant(self):
+    def test_recombinant(self):
         # Node 0 at the first site, and node 2, 3 or 5 after it
         # with a mismatch that is much less likely than a recombination
-        hmm = _tsls.Hmm(example_index())
-        path_length, left, right, parent, matched, left_min, left_max = hmm.viterbi(
+        viterbi = _tsls.Viterbi(example_index())
+        result = viterbi.run(
             haplotype([1, 0, 1]), np.full(NUM_SITES, 0.1), np.full(NUM_SITES, 1e-6), 0, 3
         )
+        path_length, left, right, parent, matched, left_min, left_max = result[:7]
         assert path_length == 2
         # The path is from right to left
         assert list(left[:2]) == [3, 0]
@@ -653,129 +934,47 @@ class TestHmm:
         assert list(left_min[:2]) == [3, 0]
         assert list(left_max[:2]) == [3, 0]
 
-    def test_viterbi_matrix(self):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[1])
-        result = hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES)
-        assert isinstance(result, tuple)
-        assert len(result) == 8
-        expected = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
-        assert result[0] == expected[0]
-        for a, b in zip(result[1:7], expected[1:7]):
-            np.testing.assert_array_equal(a[: result[0]], b[: result[0]])
-        assert_compressed_matrix(result[7], with_flags=True)
-        norm, offsets, nodes, values, flags = result[7]
-        assert np.all(norm > 0)
-        # The values are normalised so that the largest at a site is 1,
-        # which is the value of node 1 at the last site
-        for j in range(NUM_SITES):
-            assert np.max(values[offsets[j] : offsets[j + 1]]) == 1
-        last = slice(offsets[-2], offsets[-1])
-        assert nodes[last][np.argmax(values[last])] == 1
-
     @pytest.mark.parametrize("method", VITERBI_METHODS)
-    def test_viterbi_window(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[1])
-        result = getattr(hmm, method)(h, RATE, RATE, 1, 2)
-        path_length, left, right, parent, matched = result[:5]
-        assert path_length == 1
-        assert parent[0] == 1
-        # The sites that are not matched are missing data
-        assert list(matched) == [_tsls.MISSING_DATA, 2, _tsls.MISSING_DATA]
-        if method == "viterbi_matrix":
-            norm, offsets, nodes, values, flags = result[7]
-            assert offsets.shape == (NUM_SITES + 1,)
-            # There are only values for the site in the window
-            assert list(np.diff(offsets.astype(np.int64)) > 0) == [False, True, False]
+    def test_statistics(self, method):
+        run = make_method(example_index(), method)
+        result = run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
+        assert isinstance(result[7], tuple)
+        assert len(result[7]) == len(STATISTICS)
+        statistics = dict(zip(STATISTICS, result[7]))
+        for name in [
+            "mean_traceback_size",
+            "mean_num_values",
+            "mean_num_updated",
+            "mean_delta_size",
+        ]:
+            assert isinstance(statistics[name], float), name
+            assert 0 < statistics[name] <= NUM_NODES, name
+        for name in ["max_num_values", "num_sparse_sites"]:
+            assert isinstance(statistics[name], int), name
+        assert statistics["mean_num_values"] <= statistics["max_num_values"]
+        assert statistics["max_num_values"] <= NUM_NODES
+        assert 0 <= statistics["num_sparse_sites"] <= NUM_SITES
 
-    @pytest.mark.parametrize("method", VITERBI_METHODS)
-    def test_viterbi_keywords(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        kwargs = dict(
-            haplotype=h,
-            recombination=RATE,
-            mismatch=RATE,
-            start=0,
-            end=NUM_SITES,
-            prune_threshold=0.5,
-        )
-        if method == "viterbi":
-            kwargs["sparse_min_sites"] = 1
-        result = getattr(hmm, method)(**kwargs)
-        assert list(result[3][: result[0]]) == [0]
-        assert list(result[4]) == NODE_HAPLOTYPES[0]
+    def test_statistics_are_of_the_run(self):
+        # The statistics are those of the run that returns them
+        viterbi = _tsls.Viterbi(example_index())
+        args = (haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
+        whole = viterbi.run(*args, 0, NUM_SITES)[7]
+        window = viterbi.run(*args, 1, 2)[7]
+        assert window != whole
+        assert viterbi.run(*args, 0, NUM_SITES)[7] == whole
 
-    @pytest.mark.parametrize("method", ["viterbi", "viterbi_matrix", "sample_path"])
-    @pytest.mark.parametrize(
-        ("seed", "error"),
-        [(-1, OverflowError), (2**64, OverflowError), (1.5, TypeError)],
-    )
-    def test_bad_seed(self, method, seed, error):
-        hmm = _tsls.Hmm(example_index())
-        with pytest.raises(error):
-            getattr(hmm, method)([0] * NUM_SITES, RATE, RATE, 0, NUM_SITES, seed=seed)
+    def test_no_statistics_attributes(self):
+        viterbi = _tsls.Viterbi(example_index())
+        viterbi.run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
+        for name in STATISTICS:
+            assert not hasattr(viterbi, name)
 
-    def test_sample_path_errors_and_reuse(self):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        for seed in [{}, {"seed": None}]:
-            with pytest.raises(TypeError, match="seed"):
-                hmm.sample_path(h, RATE, RATE, 0, NUM_SITES, **seed)
-        for start, end in [(0, 0), (-1, 2), (0, NUM_SITES + 1)]:
-            with pytest.raises(ValueError):
-                hmm.sample_path(h, RATE, RATE, start, end, seed=0)
-        for bad in [-0.1, 1.1, np.nan, np.inf]:
-            with pytest.raises(ValueError):
-                hmm.sample_path(h, np.full(NUM_SITES, bad), RATE, 0, NUM_SITES, seed=0)
-        with pytest.raises(ValueError):
-            hmm.sample_path(
-                haplotype([100] * NUM_SITES), RATE, RATE, 0, NUM_SITES, seed=1
-            )
-        args = (h, RATE, RATE, 0, NUM_SITES)
-        result = hmm.sample_path(*args, seed=np.uint64(2**64 - 1))
-        assert len(result) == 6
-        assert result[0] > 0
-        assert np.isfinite(result[-1])
-        # Another algorithm can reuse the same HMM.
-        assert list(hmm.viterbi(*args)[4]) == NODE_HAPLOTYPES[0]
-
-    def test_viterbi_matrix_no_sparse_min_sites(self):
-        # Storing the values processes every site in full
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        with pytest.raises(TypeError, match="sparse_min_sites"):
-            hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=1)
-        with pytest.raises(TypeError):
-            hmm.viterbi_matrix(h, RATE, RATE, 0, NUM_SITES, 0.5, 1)
-        result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, 0.5, 1)
-        assert list(result[3][: result[0]]) == [0]
-
-    @pytest.mark.parametrize("sparse_min_sites", [0, -1, -(2**31)])
-    def test_viterbi_bad_sparse_min_sites(self, sparse_min_sites):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        with pytest.raises(ValueError, match="Bad parameter value"):
-            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=sparse_min_sites)
-        # The Hmm can still be used
-        result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES)
-        assert list(result[3][: result[0]]) == [0]
-
-    def test_viterbi_bad_sparse_min_sites_type(self):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        for bad_value in ["x", None, 1.5, []]:
-            with pytest.raises(TypeError):
-                hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=bad_value)
-        with pytest.raises(OverflowError):
-            hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=2**31)
-
-    def test_viterbi_sparse_min_sites(self):
+    def test_sparse_min_sites(self):
         # A tree is numbered, and its sites can then be processed sparsely,
         # if it has at least sparse_min_sites sites. The default is 16,
         # whatever the run before used.
-        hmm = _tsls.Hmm(example_index())
+        viterbi = _tsls.Viterbi(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         for sparse_min_sites, sparse in [
             (1, True),
@@ -788,261 +987,363 @@ class TestHmm:
             kwargs = {}
             if sparse_min_sites is not None:
                 kwargs["sparse_min_sites"] = sparse_min_sites
-            result = hmm.viterbi(h, RATE, RATE, 0, NUM_SITES, **kwargs)
+            result = viterbi.run(h, RATE, RATE, 0, NUM_SITES, **kwargs)
             assert list(result[3][: result[0]]) == [0]
-            assert (hmm.num_sparse_sites > 0) == sparse
+            num_sparse_sites = result[7][STATISTICS.index("num_sparse_sites")]
+            assert (num_sparse_sites > 0) == sparse
 
-    @pytest.mark.parametrize("method", VITERBI_METHODS)
-    def test_viterbi_missing_arguments(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        args = [h, RATE, RATE, 0, NUM_SITES]
-        for k in range(len(args)):
-            with pytest.raises(TypeError):
-                getattr(hmm, method)(*args[:k])
+    def test_total_memory(self):
+        viterbi = _tsls.Viterbi(example_index())
+        assert isinstance(viterbi.total_memory, int)
+        viterbi.run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
+        assert viterbi.total_memory > 0
 
-    @pytest.mark.parametrize("method", VITERBI_METHODS)
-    def test_viterbi_too_many_arguments(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
+    def test_total_memory_read_only(self):
+        viterbi = _tsls.Viterbi(example_index())
+        with pytest.raises(AttributeError):
+            viterbi.total_memory = 0
+        with pytest.raises(AttributeError):
+            del viterbi.total_memory
+
+    def test_release_memory(self):
+        viterbi = _tsls.Viterbi(example_index())
+        args = (haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
+        baseline = viterbi.total_memory
+        expected = viterbi.run(*args)
+        assert viterbi.total_memory >= baseline
+        # The traceback is as it was before the first run
+        assert viterbi._release_memory() is None
+        assert viterbi.total_memory == baseline
+        assert_results_equal(viterbi.run(*args), expected)
         with pytest.raises(TypeError):
-            getattr(hmm, method)(h, RATE, RATE, 0, NUM_SITES, 0, 0, 0, 0)
-        with pytest.raises(TypeError):
-            getattr(hmm, method)(h, RATE, RATE, 0, NUM_SITES, matrix=True)
+            viterbi._release_memory(0)
 
-    @pytest.mark.parametrize("method", VITERBI_METHODS)
-    @pytest.mark.parametrize(
-        ("start", "end"),
-        [(-1, 3), (0, 4), (0, 0), (2, 2), (2, 1), (3, 3), (3, 4), (-2, -1)],
-    )
-    def test_viterbi_bad_site_range(self, method, start, end):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        with pytest.raises(ValueError, match="site range"):
-            getattr(hmm, method)(h, RATE, RATE, start, end)
-
-    @pytest.mark.parametrize("method", VITERBI_METHODS)
-    def test_viterbi_bad_site_range_type(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        for bad_value in [None, "0", 0.5, [0]]:
-            with pytest.raises(TypeError):
-                getattr(hmm, method)(h, RATE, RATE, bad_value, NUM_SITES)
-            with pytest.raises(TypeError):
-                getattr(hmm, method)(h, RATE, RATE, 0, bad_value)
-        with pytest.raises(OverflowError):
-            getattr(hmm, method)(h, RATE, RATE, 0, 2**31)
-
-    @pytest.mark.parametrize("method", VITERBI_METHODS)
-    def test_viterbi_bad_prune_threshold(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        for bad_value in [-0.1, 1.1, np.nan, np.inf, -np.inf]:
-            with pytest.raises(ValueError, match="pruning"):
-                getattr(hmm, method)(
-                    h, RATE, RATE, 0, NUM_SITES, prune_threshold=bad_value
-                )
-        for bad_value in [None, "0.5", [0.5]]:
-            with pytest.raises(TypeError):
-                getattr(hmm, method)(
-                    h, RATE, RATE, 0, NUM_SITES, prune_threshold=bad_value
-                )
-
-    @pytest.mark.parametrize("method", VITERBI_METHODS)
-    def test_viterbi_prune_threshold_limits(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        for value in [0, 1]:
-            result = getattr(hmm, method)(
-                h, RATE, RATE, 0, NUM_SITES, prune_threshold=value
-            )
-            assert list(result[3][: result[0]]) == [0]
-
-    @pytest.mark.parametrize("method", METHODS)
-    @pytest.mark.parametrize(
-        "name", ["likelihood_threshold", "relative_prune_threshold"]
-    )
-    def test_no_other_thresholds(self, method, name):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        with pytest.raises(TypeError):
-            run_method(hmm, method, h, **{name: 0.5})
-
-    @pytest.mark.parametrize("method", METHODS)
-    @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
-    def test_haplotype_size(self, method, size):
-        hmm = _tsls.Hmm(example_index())
-        with pytest.raises(ValueError, match="haplotype"):
-            run_method(hmm, method, np.zeros(size, dtype=np.int8))
-
-    @pytest.mark.parametrize("method", METHODS)
-    def test_bad_haplotype(self, method):
-        hmm = _tsls.Hmm(example_index())
-        for bad_value in [
-            np.zeros((NUM_SITES, 1), dtype=np.int8),
-            ["A", "C", "G"],
-            0,
-            None,
-        ]:
-            with pytest.raises(ValueError):
-                run_method(hmm, method, bad_value)
-
-    @pytest.mark.parametrize("method", METHODS)
-    @pytest.mark.parametrize("allele", [-2, -128, 2, 127])
-    def test_bad_haplotype_allele(self, method, allele):
-        # The first site has two alleles
-        hmm = _tsls.Hmm(example_index())
-        with pytest.raises(ValueError, match="Haplotype allele"):
-            run_method(hmm, method, haplotype([allele, 0, 0]))
-
-    @pytest.mark.parametrize("method", METHODS)
-    def test_haplotype_allele_out_of_range(self, method):
-        hmm = _tsls.Hmm(example_index())
-        for bad_value in [128, -129, 2**40]:
-            with pytest.raises((ValueError, OverflowError)):
-                run_method(hmm, method, [bad_value, 0, 0])
-
-    @pytest.mark.parametrize("method", METHODS)
-    def test_missing_data(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype([_tsls.MISSING_DATA] * NUM_SITES)
-        result = run_method(hmm, method, h)
-        if method in VITERBI_METHODS:
-            # Any node matches, and the path gives its haplotype
-            path_length, _, _, parent, matched = result[:5]
-            assert path_length == 1
-            assert list(matched) == ALL_NODE_HAPLOTYPES[parent[0]]
-
-    @pytest.mark.parametrize("method", METHODS)
-    def test_haplotype_array_like(self, method):
-        hmm = _tsls.Hmm(example_index())
-        expected = run_method(hmm, method, haplotype(NODE_HAPLOTYPES[0]))
-        spaced = np.zeros(2 * NUM_SITES, dtype=np.int8)
-        spaced[::2] = NODE_HAPLOTYPES[0]
-        read_only = haplotype(NODE_HAPLOTYPES[0])
-        read_only.flags.writeable = False
-        for h in [NODE_HAPLOTYPES[0], tuple(NODE_HAPLOTYPES[0]), spaced[::2], read_only]:
-            result = run_method(hmm, method, h)
-            if method in VITERBI_METHODS:
-                assert list(result[3][: result[0]]) == [0]
-                assert list(result[4]) == NODE_HAPLOTYPES[0]
-            else:
-                for a, b in zip(result, expected):
-                    np.testing.assert_array_equal(a, b)
-
-    @pytest.mark.parametrize("method", METHODS)
-    @pytest.mark.parametrize("dtype", [np.int16, np.int64, np.uint8, np.float64])
-    def test_haplotype_dtype(self, method, dtype):
-        # An array must have a type that is cast to int8 without loss
-        hmm = _tsls.Hmm(example_index())
-        with pytest.raises(TypeError, match="Cannot cast"):
-            run_method(hmm, method, np.array(NODE_HAPLOTYPES[0], dtype=dtype))
-
-    @pytest.mark.parametrize("method", METHODS)
-    def test_arguments_not_changed(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        recombination = np.full(NUM_SITES, 0.02)
-        mismatch = np.full(NUM_SITES, 0.03)
-        run_method(hmm, method, h, recombination, mismatch)
-        assert list(h) == NODE_HAPLOTYPES[0]
-        assert np.all(recombination == 0.02)
-        assert np.all(mismatch == 0.03)
-
-    @pytest.mark.parametrize("method", METHODS)
-    @pytest.mark.parametrize("name", ["recombination", "mismatch"])
-    @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
-    def test_rate_size(self, method, name, size):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        with pytest.raises(ValueError, match=f"Size of {name} array"):
-            run_method(hmm, method, h, **{name: np.full(size, 0.01)})
-
-    @pytest.mark.parametrize("method", METHODS)
-    @pytest.mark.parametrize("name", ["recombination", "mismatch"])
-    def test_bad_rate(self, method, name):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        # The rates are arrays: a number is not a rate for every site
-        for bad_value in [
-            0.01,
-            np.full((NUM_SITES, 1), 0.01),
-            ["a", "b", "c"],
-            None,
-        ]:
-            with pytest.raises(ValueError):
-                run_method(hmm, method, h, **{name: bad_value})
-
-    @pytest.mark.parametrize("method", METHODS)
-    def test_rate_array_like(self, method):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[0])
-        expected = run_method(hmm, method, h)
-        spaced = np.zeros(2 * NUM_SITES)
-        spaced[::2] = RATE
-        for rate in [list(RATE), tuple(RATE), RATE.astype(np.float32), spaced[::2]]:
-            result = run_method(hmm, method, h, rate, rate)
-            if method in VITERBI_METHODS:
-                assert list(result[3][: result[0]]) == [0]
-            elif not isinstance(rate, np.ndarray) or rate.dtype == np.float64:
-                for a, b in zip(result, expected):
-                    np.testing.assert_array_equal(a, b)
-
-    @pytest.mark.parametrize("method", ["viterbi", "viterbi_matrix", "forward_matrix"])
-    def test_match_impossible(self, method):
-        # No node has G at the first site, and there is no mismatch
-        hmm = _tsls.Hmm(acgt_index())
-        h = haplotype([ACGT.index("G"), 0, 0])
-        zero = np.zeros(NUM_SITES)
-        with pytest.raises(_tsls.MatchImpossible):
-            run_method(hmm, method, h, RATE, zero)
-        # The Hmm can be used after the error
-        result = run_method(hmm, method, haplotype(ACGT_NODE_HAPLOTYPES[1]), RATE, zero)
-        if method in VITERBI_METHODS:
-            assert list(result[3][: result[0]]) == [1]
-
-    def test_match_impossible_mismatch(self):
-        hmm = _tsls.Hmm(acgt_index())
-        h = haplotype([ACGT.index("G"), 0, 0])
-        with pytest.raises(
-            _tsls.MatchImpossible, match="mismatch probability is 0 or 1"
-        ):
-            hmm.viterbi(h, RATE, np.zeros(NUM_SITES), 0, NUM_SITES)
+    def test_uninitialised(self):
+        viterbi = _tsls.Viterbi.__new__(_tsls.Viterbi)
+        with pytest.raises(SystemError, match="Viterbi not initialised"):
+            _ = viterbi.total_memory
+        with pytest.raises(SystemError, match="Viterbi not initialised"):
+            viterbi._release_memory()
 
     def test_match_impossible_recombination(self):
         # No node is in both trees, and there is no recombination
         ts = disjoint_trees_ts()
-        hmm = _tsls.Hmm(_tsls.Index(tables_dict(ts)))
+        index = _tsls.Index(tables_dict(ts))
+        viterbi = _tsls.Viterbi(index)
         h = haplotype([1, 1])
         rate = np.full(ts.num_sites, 0.01)
         zero = np.zeros(ts.num_sites)
         with pytest.raises(
             _tsls.MatchImpossible, match="recombination probability is zero"
         ):
-            hmm.viterbi(h, zero, rate, 0, ts.num_sites)
+            viterbi.run(h, zero, rate, 0, ts.num_sites)
         with pytest.raises(_tsls.MatchImpossible, match="Unexpected failure"):
-            hmm.forward_matrix(h, zero, rate)
+            _tsls.Forward(index).run(h, zero, rate)
         # Nodes 0 and 3 with recombination
-        path_length, left, right, parent = hmm.viterbi(h, rate, rate, 0, 2)[:4]
+        path_length, left, right, parent = viterbi.run(h, rate, rate, 0, 2)[:4]
         assert path_length == 2
         assert list(parent[:2]) == [3, 0]
         # The path changes node at the position of the second site
         assert list(left[:2]) == [7, 0]
         assert list(right[:2]) == [10, 7]
 
+    def test_matrix(self):
+        viterbi = _tsls.Viterbi(example_index())
+        h = haplotype(NODE_HAPLOTYPES[1])
+        result = viterbi.run_matrix(h, RATE, RATE, 0, NUM_SITES)
+        assert isinstance(result, tuple)
+        assert len(result) == 9
+        expected = viterbi.run(h, RATE, RATE, 0, NUM_SITES)
+        assert result[0] == expected[0]
+        for a, b in zip(result[1:7], expected[1:7]):
+            np.testing.assert_array_equal(a[: result[0]], b[: result[0]])
+        assert_compressed_matrix(result[8], with_flags=True)
+        norm, offsets, nodes, values, flags = result[8]
+        assert np.all(norm > 0)
+        # The values are normalised so that the largest at a site is 1,
+        # which is the value of node 1 at the last site
+        for j in range(NUM_SITES):
+            assert np.max(values[offsets[j] : offsets[j + 1]]) == 1
+        last = slice(offsets[-2], offsets[-1])
+        assert nodes[last][np.argmax(values[last])] == 1
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    def test_window(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[1])
+        result = run(h, RATE, RATE, 1, 2)
+        path_length, left, right, parent, matched = result[:5]
+        assert path_length == 1
+        assert parent[0] == 1
+        # The sites that are not matched are missing data
+        assert list(matched) == [_tsls.MISSING_DATA, 2, _tsls.MISSING_DATA]
+        if method == "viterbi_matrix":
+            norm, offsets, nodes, values, flags = result[8]
+            assert offsets.shape == (NUM_SITES + 1,)
+            # There are only values for the site in the window
+            assert list(np.diff(offsets.astype(np.int64)) > 0) == [False, True, False]
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    def test_keywords(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        kwargs = dict(
+            haplotype=h,
+            recombination=RATE,
+            mismatch=RATE,
+            start=0,
+            end=NUM_SITES,
+            prune_threshold=0.5,
+        )
+        if method == "viterbi":
+            kwargs["sparse_min_sites"] = 1
+        result = run(**kwargs)
+        assert list(result[3][: result[0]]) == [0]
+        assert list(result[4]) == NODE_HAPLOTYPES[0]
+
+    def test_matrix_no_sparse_min_sites(self):
+        # Storing the values processes every site in full
+        viterbi = _tsls.Viterbi(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(TypeError, match="sparse_min_sites"):
+            viterbi.run_matrix(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=1)
+        with pytest.raises(TypeError):
+            viterbi.run_matrix(h, RATE, RATE, 0, NUM_SITES, 0.5, 1)
+        result = viterbi.run(h, RATE, RATE, 0, NUM_SITES, 0.5, 1)
+        assert list(result[3][: result[0]]) == [0]
+
+    @pytest.mark.parametrize("sparse_min_sites", [0, -1, -(2**31)])
+    def test_bad_sparse_min_sites(self, sparse_min_sites):
+        viterbi = _tsls.Viterbi(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(ValueError, match="Bad parameter value"):
+            viterbi.run(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=sparse_min_sites)
+        # The Viterbi can still be used
+        result = viterbi.run(h, RATE, RATE, 0, NUM_SITES)
+        assert list(result[3][: result[0]]) == [0]
+
+    def test_bad_sparse_min_sites_type(self):
+        viterbi = _tsls.Viterbi(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for bad_value in ["x", None, 1.5, []]:
+            with pytest.raises(TypeError):
+                viterbi.run(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=bad_value)
+        with pytest.raises(OverflowError):
+            viterbi.run(h, RATE, RATE, 0, NUM_SITES, sparse_min_sites=2**31)
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    def test_missing_arguments(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        args = [h, RATE, RATE, 0, NUM_SITES]
+        for k in range(len(args)):
+            with pytest.raises(TypeError):
+                run(*args[:k])
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    def test_too_many_arguments(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(TypeError):
+            run(h, RATE, RATE, 0, NUM_SITES, 0, 0, 0, 0)
+        # The seed is a keyword
+        with pytest.raises(TypeError):
+            run(h, RATE, RATE, 0, NUM_SITES, 0, 1, 1)
+        with pytest.raises(TypeError):
+            run(h, RATE, RATE, 0, NUM_SITES, matrix=True)
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [(-1, 3), (0, 4), (0, 0), (2, 2), (2, 1), (3, 3), (3, 4), (-2, -1)],
+    )
+    def test_bad_site_range(self, method, start, end):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(ValueError, match="site range"):
+            run(h, RATE, RATE, start, end)
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    def test_bad_site_range_type(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for bad_value in [None, "0", 0.5, [0]]:
+            with pytest.raises(TypeError):
+                run(h, RATE, RATE, bad_value, NUM_SITES)
+            with pytest.raises(TypeError):
+                run(h, RATE, RATE, 0, bad_value)
+        with pytest.raises(OverflowError):
+            run(h, RATE, RATE, 0, 2**31)
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    def test_bad_prune_threshold(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for bad_value in [-0.1, 1.1, np.nan, np.inf, -np.inf]:
+            with pytest.raises(ValueError, match="pruning"):
+                run(h, RATE, RATE, 0, NUM_SITES, prune_threshold=bad_value)
+        for bad_value in [None, "0.5", [0.5]]:
+            with pytest.raises(TypeError):
+                run(h, RATE, RATE, 0, NUM_SITES, prune_threshold=bad_value)
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    def test_prune_threshold_limits(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for value in [0, 1]:
+            result = run(h, RATE, RATE, 0, NUM_SITES, prune_threshold=value)
+            assert list(result[3][: result[0]]) == [0]
+
+    def test_match_impossible_mismatch(self):
+        viterbi = _tsls.Viterbi(acgt_index())
+        h = haplotype([ACGT.index("G"), 0, 0])
+        with pytest.raises(
+            _tsls.MatchImpossible, match="mismatch probability is 0 or 1"
+        ):
+            viterbi.run(h, RATE, np.zeros(NUM_SITES), 0, NUM_SITES)
+
     def test_match_impossible_is_not_a_library_error(self):
-        hmm = _tsls.Hmm(acgt_index())
+        viterbi = _tsls.Viterbi(acgt_index())
         h = haplotype([ACGT.index("G"), 0, 0])
         with pytest.raises(_tsls.MatchImpossible) as excinfo:
-            hmm.viterbi(h, RATE, np.zeros(NUM_SITES), 0, NUM_SITES)
+            viterbi.run(h, RATE, np.zeros(NUM_SITES), 0, NUM_SITES)
         assert excinfo.type is _tsls.MatchImpossible
         assert not isinstance(excinfo.value, (ValueError, _tsls.LibraryError))
 
+
+class TestSampler:
+    """
+    Tests for the Sampler C Python interface.
+    """
+
+    def test_run(self):
+        sampler = _tsls.Sampler(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        result = sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=1)
+        assert isinstance(result, tuple)
+        assert len(result) == 6
+        path_length, left, right, parent, matched, log_likelihood = result
+        assert isinstance(path_length, int)
+        assert 0 < path_length <= NUM_SITES
+        # The arrays have room for a path with an edge for each site
+        assert left.dtype == np.float64
+        assert left.shape == (NUM_SITES,)
+        assert right.dtype == np.float64
+        assert right.shape == (NUM_SITES,)
+        assert parent.dtype == np.int32
+        assert parent.shape == (NUM_SITES,)
+        assert matched.dtype == np.int8
+        assert matched.shape == (NUM_SITES,)
+        # The path is from right to left
+        assert right[0] == 8
+        assert left[path_length - 1] == 0
+        assert isinstance(log_likelihood, float)
+        norm = _tsls.Forward(example_index()).run(h, RATE, RATE)[0]
+        np.testing.assert_allclose(log_likelihood, np.sum(np.log(norm)))
+
+    def test_seed(self):
+        # The path is a function of the seed
+        sampler = _tsls.Sampler(example_index())
+        args = (haplotype(NODE_HAPLOTYPES[0]), np.full(NUM_SITES, 0.5), RATE)
+        results = [
+            sampler.run(*args, 0, NUM_SITES, seed=seed)
+            for seed in [*range(20), np.uint64(2**64 - 1)]
+        ]
+        again = sampler.run(*args, 0, NUM_SITES, seed=0)
+        assert_results_equal(again, results[0])
+        parents = {tuple(result[3][: result[0]]) for result in results}
+        assert len(parents) > 1
+
+    def test_window(self):
+        sampler = _tsls.Sampler(example_index())
+        h = haplotype(NODE_HAPLOTYPES[1])
+        path_length, left, right, parent, matched, _ = sampler.run(
+            h, RATE, RATE, 1, 2, seed=1
+        )
+        assert path_length == 1
+        # The sites that are not matched are missing data
+        assert matched[0] == _tsls.MISSING_DATA
+        assert matched[2] == _tsls.MISSING_DATA
+        assert matched[1] == ALL_NODE_HAPLOTYPES[parent[0]][1]
+
+    def test_keywords(self):
+        sampler = _tsls.Sampler(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        expected = sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=3)
+        result = sampler.run(
+            haplotype=h,
+            recombination=RATE,
+            mismatch=RATE,
+            start=0,
+            end=NUM_SITES,
+            seed=3,
+        )
+        assert_results_equal(result, expected)
+
+    def test_no_seed(self):
+        sampler = _tsls.Sampler(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for seed in [{}, {"seed": None}]:
+            with pytest.raises(TypeError, match="seed"):
+                sampler.run(h, RATE, RATE, 0, NUM_SITES, **seed)
+        # The seed is a keyword
+        with pytest.raises(TypeError):
+            sampler.run(h, RATE, RATE, 0, NUM_SITES, 1)
+
+    def test_arguments(self):
+        sampler = _tsls.Sampler(example_index())
+        args = [haplotype(NODE_HAPLOTYPES[0]), RATE, RATE, 0, NUM_SITES]
+        for k in range(len(args)):
+            with pytest.raises(TypeError):
+                sampler.run(*args[:k], seed=1)
+        # There is no pruning, and every site is processed in full
+        for name in ["prune_threshold", "sparse_min_sites"]:
+            with pytest.raises(TypeError):
+                sampler.run(*args, seed=1, **{name: 1})
+
+    @pytest.mark.parametrize(("start", "end"), [(0, 0), (-1, 2), (0, NUM_SITES + 1)])
+    def test_bad_site_range(self, start, end):
+        sampler = _tsls.Sampler(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        with pytest.raises(ValueError, match="site range"):
+            sampler.run(h, RATE, RATE, start, end, seed=0)
+
+    @pytest.mark.parametrize("name", ["recombination", "mismatch"])
+    def test_bad_rate_value(self, name):
+        sampler = _tsls.Sampler(example_index())
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for bad_value in [-0.1, 1.1, np.nan, np.inf]:
+            rates = {"recombination": RATE, "mismatch": RATE}
+            rates[name] = np.full(NUM_SITES, bad_value)
+            with pytest.raises(ValueError):
+                sampler.run(h, start=0, end=NUM_SITES, seed=0, **rates)
+        # The Sampler can be used after the error
+        result = sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=0)
+        assert result[0] > 0
+
+
+class TestForwardBackward:
+    """
+    Tests for the Forward and Backward C Python interfaces.
+    """
+
+    def test_backward_normalisation_factor(self):
+        # The normalisation factors returned are those given
+        index = example_index()
+        h = haplotype(NODE_HAPLOTYPES[1])
+        forward_norm = _tsls.Forward(index).run(h, RATE, RATE)[0]
+        backward = _tsls.Backward(index)
+        norm = backward.run(h, RATE, RATE, forward_norm)[0]
+        np.testing.assert_array_equal(norm, forward_norm)
+        assert norm is not forward_norm
+        norm = backward.run(h, RATE, RATE, list(2 * forward_norm))[0]
+        np.testing.assert_array_equal(norm, 2 * forward_norm)
+
     @pytest.mark.parametrize("method", MATRIX_METHODS)
     def test_matrix(self, method):
-        hmm = _tsls.Hmm(example_index())
+        run = make_method(example_index(), method)
         h = haplotype(NODE_HAPLOTYPES[1])
-        result = run_method(hmm, method, h)
+        result = run_method(run, method, h)
         assert_compressed_matrix(result, with_flags=False)
         norm, offsets, nodes, values = result
         assert np.all(norm > 0)
@@ -1050,41 +1351,30 @@ class TestHmm:
             site_nodes = nodes[offsets[j] : offsets[j + 1]]
             assert len(set(site_nodes)) == len(site_nodes)
 
-    def test_forward_matrix_values(self):
+    def test_forward_values(self):
         # The values of the nodes with their own value at the last site are
         # normalised, and node 1 is the most likely
-        hmm = _tsls.Hmm(example_index())
+        forward = _tsls.Forward(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
-        norm, offsets, nodes, values = hmm.forward_matrix(h, RATE, RATE)
+        norm, offsets, nodes, values = forward.run(h, RATE, RATE)
         last = slice(offsets[-2], offsets[-1])
         assert nodes[last][np.argmax(values[last])] == 1
         assert np.all(values <= 1)
 
-    def test_backward_matrix_normalisation_factor(self):
-        # The normalisation factors returned are those given
-        hmm = _tsls.Hmm(example_index())
+    def test_forward_keywords(self):
+        forward = _tsls.Forward(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
-        forward_norm = hmm.forward_matrix(h, RATE, RATE)[0]
-        norm = hmm.backward_matrix(h, RATE, RATE, forward_norm)[0]
-        np.testing.assert_array_equal(norm, forward_norm)
-        assert norm is not forward_norm
-        norm = hmm.backward_matrix(h, RATE, RATE, list(2 * forward_norm))[0]
-        np.testing.assert_array_equal(norm, 2 * forward_norm)
-
-    def test_forward_matrix_keywords(self):
-        hmm = _tsls.Hmm(example_index())
-        h = haplotype(NODE_HAPLOTYPES[1])
-        result = hmm.forward_matrix(
+        result = forward.run(
             haplotype=h,
             recombination=RATE,
             mismatch=RATE,
         )
         assert_compressed_matrix(result, with_flags=False)
 
-    def test_backward_matrix_keywords(self):
-        hmm = _tsls.Hmm(example_index())
+    def test_backward_keywords(self):
+        backward = _tsls.Backward(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
-        result = hmm.backward_matrix(
+        result = backward.run(
             haplotype=h,
             recombination=RATE,
             mismatch=RATE,
@@ -1092,94 +1382,68 @@ class TestHmm:
         )
         assert_compressed_matrix(result, with_flags=False)
 
-    def test_forward_matrix_missing_arguments(self):
-        hmm = _tsls.Hmm(example_index())
+    def test_forward_missing_arguments(self):
+        forward = _tsls.Forward(example_index())
         args = [haplotype(NODE_HAPLOTYPES[1]), RATE, RATE]
         for k in range(len(args)):
             with pytest.raises(TypeError):
-                hmm.forward_matrix(*args[:k])
+                forward.run(*args[:k])
 
-    def test_backward_matrix_missing_arguments(self):
-        hmm = _tsls.Hmm(example_index())
+    def test_backward_missing_arguments(self):
+        backward = _tsls.Backward(example_index())
         args = [haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, np.ones(NUM_SITES)]
         for k in range(len(args)):
             with pytest.raises(TypeError):
-                hmm.backward_matrix(*args[:k])
+                backward.run(*args[:k])
 
     @pytest.mark.parametrize("method", MATRIX_METHODS)
     def test_matrix_unknown_arguments(self, method):
         # The matrices are for all the sites, and the options of Viterbi
         # are not arguments
-        hmm = _tsls.Hmm(example_index())
+        run = make_method(example_index(), method)
         h = haplotype(NODE_HAPLOTYPES[1])
         with pytest.raises(TypeError):
-            run_method(hmm, method, h, start=0)
+            run_method(run, method, h, start=0)
         with pytest.raises(TypeError):
-            run_method(hmm, method, h, end=NUM_SITES)
+            run_method(run, method, h, end=NUM_SITES)
         with pytest.raises(TypeError):
-            run_method(hmm, method, h, prune_threshold=0.5)
+            run_method(run, method, h, prune_threshold=0.5)
         with pytest.raises(TypeError):
-            run_method(hmm, method, h, sparse_min_sites=1)
+            run_method(run, method, h, sparse_min_sites=1)
 
     @pytest.mark.parametrize("method", MATRIX_METHODS)
     def test_matrix_too_many_arguments(self, method):
-        hmm = _tsls.Hmm(example_index())
+        run = make_method(example_index(), method)
         h = haplotype(NODE_HAPLOTYPES[1])
         args = [h, RATE, RATE]
-        if method == "backward_matrix":
+        if method == "backward":
             args.append(np.ones(NUM_SITES))
         with pytest.raises(TypeError):
-            getattr(hmm, method)(*args, 0.5)
+            run(*args, 0.5)
 
     @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
-    def test_backward_matrix_normalisation_factor_size(self, size):
-        hmm = _tsls.Hmm(example_index())
+    def test_backward_normalisation_factor_size(self, size):
+        backward = _tsls.Backward(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
         with pytest.raises(ValueError, match="normalisation_factor must have length"):
-            hmm.backward_matrix(h, RATE, RATE, np.ones(size))
+            backward.run(h, RATE, RATE, np.ones(size))
 
-    def test_backward_matrix_bad_normalisation_factor(self):
-        hmm = _tsls.Hmm(example_index())
+    def test_backward_bad_normalisation_factor(self):
+        backward = _tsls.Backward(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
         for bad_value in [1.0, np.ones((NUM_SITES, 1)), ["a", "b", "c"], None]:
             with pytest.raises(ValueError):
-                hmm.backward_matrix(h, RATE, RATE, bad_value)
+                backward.run(h, RATE, RATE, bad_value)
 
     @pytest.mark.parametrize("value", [0, -1, np.nan, -np.inf])
-    def test_backward_matrix_normalisation_factor_not_positive(self, value):
-        hmm = _tsls.Hmm(example_index())
+    def test_backward_normalisation_factor_not_positive(self, value):
+        backward = _tsls.Backward(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
         for site in range(NUM_SITES):
             norm = np.ones(NUM_SITES)
             norm[site] = value
             with pytest.raises(ValueError, match="normalisation factors must be > 0"):
-                hmm.backward_matrix(h, RATE, RATE, norm)
-
-    def test_statistics(self):
-        hmm = _tsls.Hmm(example_index())
-        hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
-        for name in [
-            "mean_traceback_size",
-            "mean_num_values",
-            "mean_num_updated",
-            "mean_delta_size",
-        ]:
-            value = getattr(hmm, name)
-            assert isinstance(value, float), name
-            assert 0 < value <= NUM_NODES, name
-        for name in ["max_num_values", "num_sparse_sites", "total_memory"]:
-            assert isinstance(getattr(hmm, name), int), name
-        assert hmm.mean_num_values <= hmm.max_num_values <= NUM_NODES
-        assert 0 <= hmm.num_sparse_sites <= NUM_SITES
-        assert hmm.total_memory > 0
-
-    @pytest.mark.parametrize("name", STATISTICS)
-    def test_statistics_read_only(self, name):
-        hmm = _tsls.Hmm(example_index())
-        with pytest.raises(AttributeError):
-            setattr(hmm, name, 0)
-        with pytest.raises(AttributeError):
-            delattr(hmm, name)
+                backward.run(h, RATE, RATE, norm)
 
 
 class TestSweep:
@@ -1187,94 +1451,11 @@ class TestSweep:
     Tests for the Sweep C Python interface.
     """
 
-    def test_no_arguments(self):
-        with pytest.raises(TypeError):
-            _tsls.Sweep()
-
-    @pytest.mark.parametrize("index", [None, 1, "index", {}, tskit.TableCollection(1)])
-    def test_index_not_an_index(self, index):
-        with pytest.raises(TypeError):
-            _tsls.Sweep(index)
-
-    def test_tables_not_an_index(self):
-        with pytest.raises(TypeError):
-            _tsls.Sweep(tables_dict(example_ts()))
-
-    @pytest.mark.parametrize("name", ["extended_checks", "num_threads"])
-    def test_unknown_keyword(self, name):
-        with pytest.raises(TypeError):
-            _tsls.Sweep(example_index(), **{name: 1})
-
-    def test_index_keyword(self):
-        sweep = _tsls.Sweep(index=example_index())
-        probabilities, _ = sweep.allele_probabilities(
-            haplotype(NODE_HAPLOTYPES[1]), RATE, RATE
-        )
-        assert list(np.argmax(probabilities, axis=1)) == NODE_HAPLOTYPES[1]
-
-    @pytest.mark.parametrize(("model", "num_nodes"), MODEL_NUM_NODES)
-    def test_model(self, model, num_nodes):
-        sweep = _tsls.Sweep(isolated_node_index(), model=model)
-        norm = sweep.allele_probabilities(*certain_recombination())[1]
-        np.testing.assert_allclose(norm, certain_recombination_norm(num_nodes))
-
-    def test_default_model(self):
-        index = isolated_node_index()
-        norms = [
-            sweep.allele_probabilities(*certain_recombination())[1]
-            for sweep in [
-                _tsls.Sweep(index),
-                _tsls.Sweep(index, model=_tsls.MODEL_ALL_NODES),
-            ]
-        ]
-        np.testing.assert_array_equal(norms[0], norms[1])
-
-    @pytest.mark.parametrize("model", BAD_MODELS)
-    def test_bad_model(self, model):
-        with pytest.raises(ValueError, match="Bad parameter value"):
-            _tsls.Sweep(example_index(), model=model)
-
-    @pytest.mark.parametrize("model", ["all_nodes", None, 1.5, []])
-    def test_bad_model_type(self, model):
-        with pytest.raises(TypeError):
-            _tsls.Sweep(example_index(), model=model)
-
-    def test_bad_model_not_initialised(self):
-        sweep = _tsls.Sweep.__new__(_tsls.Sweep)
-        with pytest.raises(ValueError, match="Bad parameter value"):
-            sweep.__init__(example_index(), model=BAD_MODELS[0])
-        with pytest.raises(SystemError, match="not initialised"):
-            sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
-
-    def test_many_sweeps_for_an_index(self):
-        # A Sweep has a reference to its Index
-        index = example_index()
-        sweeps = [_tsls.Sweep(index) for _ in range(5)]
-        h = haplotype(NODE_HAPLOTYPES[1])
-        del index
-        expected = sweeps[0].allele_probabilities(h, RATE, RATE)
-        for sweep in sweeps:
-            for a, b in zip(sweep.allele_probabilities(h, RATE, RATE), expected):
-                np.testing.assert_array_equal(a, b)
-
-    def test_uninitialised(self):
-        sweep = _tsls.Sweep.__new__(_tsls.Sweep)
-        with pytest.raises(SystemError, match="not initialised"):
-            sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
-
-    def test_failed_init(self):
-        # The Sweep is not initialised if its arguments are not parsed
-        sweep = _tsls.Sweep.__new__(_tsls.Sweep)
-        with pytest.raises(TypeError):
-            sweep.__init__(None)
-        with pytest.raises(SystemError, match="not initialised"):
-            sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
-
-    def test_allele_probabilities(self):
+    def test_run(self):
         index = example_index()
         sweep = _tsls.Sweep(index)
         h = haplotype(NODE_HAPLOTYPES[1])
-        result = sweep.allele_probabilities(h, RATE, RATE)
+        result = sweep.run(h, RATE, RATE)
         assert isinstance(result, tuple)
         assert len(result) == 2
         probabilities, norm = result
@@ -1288,7 +1469,7 @@ class TestSweep:
         assert norm.dtype == np.float64
         assert norm.shape == (NUM_SITES,)
         # The normalisation factors of the forward algorithm
-        forward_norm = _tsls.Hmm(index).forward_matrix(h, RATE, RATE)[0]
+        forward_norm = _tsls.Forward(index).run(h, RATE, RATE)[0]
         np.testing.assert_allclose(norm, forward_norm)
 
     def test_no_data(self):
@@ -1297,7 +1478,7 @@ class TestSweep:
         # nodes that have it
         sweep = _tsls.Sweep(example_index())
         h = haplotype([_tsls.MISSING_DATA] * NUM_SITES)
-        probabilities, norm = sweep.allele_probabilities(h, RATE, RATE)
+        probabilities, norm = sweep.run(h, RATE, RATE)
         states = np.array(ALL_NODE_HAPLOTYPES)
         for allele in range(3):
             np.testing.assert_allclose(
@@ -1309,17 +1490,15 @@ class TestSweep:
     def test_all_alleles(self):
         sweep = _tsls.Sweep(acgt_index())
         h = haplotype(ACGT_NODE_HAPLOTYPES[0])
-        probabilities, _ = sweep.allele_probabilities(h, RATE, RATE)
+        probabilities, _ = sweep.run(h, RATE, RATE)
         assert probabilities.shape == (NUM_SITES, len(ACGT))
         assert list(np.argmax(probabilities, axis=1)) == ACGT_NODE_HAPLOTYPES[0]
 
     def test_keywords(self):
         sweep = _tsls.Sweep(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
-        expected = sweep.allele_probabilities(h, RATE, RATE)
-        result = sweep.allele_probabilities(
-            haplotype=h, recombination=RATE, mismatch=RATE
-        )
+        expected = sweep.run(h, RATE, RATE)
+        result = sweep.run(haplotype=h, recombination=RATE, mismatch=RATE)
         for a, b in zip(result, expected):
             np.testing.assert_array_equal(a, b)
 
@@ -1328,13 +1507,13 @@ class TestSweep:
         args = [haplotype(NODE_HAPLOTYPES[1]), RATE, RATE]
         for k in range(len(args)):
             with pytest.raises(TypeError):
-                sweep.allele_probabilities(*args[:k])
+                sweep.run(*args[:k])
         with pytest.raises(TypeError):
-            sweep.allele_probabilities(*args, np.ones(NUM_SITES))
+            sweep.run(*args, np.ones(NUM_SITES))
         # The sites are not a window, and there is no pruning
         for name in ["start", "end", "prune_threshold", "normalisation_factor"]:
             with pytest.raises(TypeError):
-                sweep.allele_probabilities(*args, **{name: 0})
+                sweep.run(*args, **{name: 0})
 
     def test_repeated_runs(self):
         # A run leaves nothing for the runs after it but its memory
@@ -1342,10 +1521,8 @@ class TestSweep:
         sweep = _tsls.Sweep(index)
         for _ in range(2):
             for h in NODE_HAPLOTYPES.values():
-                result = sweep.allele_probabilities(haplotype(h), RATE, RATE)
-                expected = _tsls.Sweep(index).allele_probabilities(
-                    haplotype(h), RATE, RATE
-                )
+                result = sweep.run(haplotype(h), RATE, RATE)
+                expected = _tsls.Sweep(index).run(haplotype(h), RATE, RATE)
                 for a, b in zip(result, expected):
                     np.testing.assert_array_equal(a, b)
 
@@ -1353,7 +1530,7 @@ class TestSweep:
     def test_haplotype_size(self, size):
         sweep = _tsls.Sweep(example_index())
         with pytest.raises(ValueError, match="haplotype"):
-            sweep.allele_probabilities(np.zeros(size, dtype=np.int8), RATE, RATE)
+            sweep.run(np.zeros(size, dtype=np.int8), RATE, RATE)
 
     def test_bad_haplotype(self):
         sweep = _tsls.Sweep(example_index())
@@ -1364,18 +1541,18 @@ class TestSweep:
             None,
         ]:
             with pytest.raises(ValueError):
-                sweep.allele_probabilities(bad_value, RATE, RATE)
+                sweep.run(bad_value, RATE, RATE)
         with pytest.raises(TypeError, match="Cannot cast"):
-            sweep.allele_probabilities(np.zeros(NUM_SITES, dtype=np.int64), RATE, RATE)
+            sweep.run(np.zeros(NUM_SITES, dtype=np.int64), RATE, RATE)
 
     @pytest.mark.parametrize("allele", [-2, -128, 2, 127])
     def test_bad_haplotype_allele(self, allele):
         # The first site has two alleles
         sweep = _tsls.Sweep(example_index())
         with pytest.raises(ValueError, match="Haplotype allele"):
-            sweep.allele_probabilities(haplotype([allele, 0, 0]), RATE, RATE)
+            sweep.run(haplotype([allele, 0, 0]), RATE, RATE)
         # The Sweep can be used after the error
-        sweep.allele_probabilities(haplotype([0, 0, 0]), RATE, RATE)
+        sweep.run(haplotype([0, 0, 0]), RATE, RATE)
 
     @pytest.mark.parametrize("name", ["recombination", "mismatch"])
     @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
@@ -1384,7 +1561,7 @@ class TestSweep:
         rates = {"recombination": RATE, "mismatch": RATE}
         rates[name] = np.full(size, 0.01)
         with pytest.raises(ValueError, match=f"Size of {name} array"):
-            sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[0]), **rates)
+            sweep.run(haplotype(NODE_HAPLOTYPES[0]), **rates)
 
     @pytest.mark.parametrize("name", ["recombination", "mismatch"])
     def test_bad_rate(self, name):
@@ -1394,11 +1571,11 @@ class TestSweep:
             rates = {"recombination": RATE, "mismatch": RATE}
             rates[name] = bad_value
             with pytest.raises(ValueError):
-                sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[0]), **rates)
+                sweep.run(haplotype(NODE_HAPLOTYPES[0]), **rates)
 
     def test_array_like(self):
         sweep = _tsls.Sweep(example_index())
-        expected = sweep.allele_probabilities(haplotype(NODE_HAPLOTYPES[0]), RATE, RATE)
+        expected = sweep.run(haplotype(NODE_HAPLOTYPES[0]), RATE, RATE)
         spaced = np.zeros(2 * NUM_SITES, dtype=np.int8)
         spaced[::2] = NODE_HAPLOTYPES[0]
         read_only = haplotype(NODE_HAPLOTYPES[0])
@@ -1409,7 +1586,7 @@ class TestSweep:
         haplotypes.append(read_only)
         for h in haplotypes:
             for rate in [RATE, list(RATE), tuple(RATE), spaced_rate[::2]]:
-                result = sweep.allele_probabilities(h, rate, rate)
+                result = sweep.run(h, rate, rate)
                 for a, b in zip(result, expected):
                     np.testing.assert_array_equal(a, b)
 
@@ -1418,7 +1595,7 @@ class TestSweep:
         h = haplotype(NODE_HAPLOTYPES[0])
         recombination = np.full(NUM_SITES, 0.02)
         mismatch = np.full(NUM_SITES, 0.03)
-        sweep.allele_probabilities(h, recombination, mismatch)
+        sweep.run(h, recombination, mismatch)
         assert list(h) == NODE_HAPLOTYPES[0]
         assert np.all(recombination == 0.02)
         assert np.all(mismatch == 0.03)
@@ -1429,11 +1606,11 @@ class TestSweep:
         h = haplotype([ACGT.index("G"), 0, 0])
         zero = np.zeros(NUM_SITES)
         with pytest.raises(_tsls.MatchImpossible) as excinfo:
-            sweep.allele_probabilities(h, RATE, zero)
+            sweep.run(h, RATE, zero)
         assert not isinstance(excinfo.value, (ValueError, _tsls.LibraryError))
         # The Sweep can be used after the error
         h = haplotype(ACGT_NODE_HAPLOTYPES[1])
-        probabilities, _ = sweep.allele_probabilities(h, RATE, zero)
+        probabilities, _ = sweep.run(h, RATE, zero)
         assert list(np.argmax(probabilities, axis=1)) == ACGT_NODE_HAPLOTYPES[1]
 
 
@@ -1445,6 +1622,8 @@ class TestModule:
     def test_contents(self):
         names = {name for name in dir(_tsls) if not name.startswith("__")}
         assert names == {
+            "Backward",
+            "Forward",
             "Hmm",
             "Index",
             "LibraryError",
@@ -1453,7 +1632,9 @@ class TestModule:
             "MODEL_CONSERVING",
             "MODEL_TREE_NODES",
             "MatchImpossible",
+            "Sampler",
             "Sweep",
+            "Viterbi",
         }
 
     def test_missing_data(self):
@@ -1480,42 +1661,40 @@ class TestModule:
         assert not issubclass(_tsls.MatchImpossible, _tsls.LibraryError)
         assert not issubclass(_tsls.LibraryError, _tsls.MatchImpossible)
 
-    @pytest.mark.parametrize("name", ["Index", "Hmm", "Sweep"])
+    @pytest.mark.parametrize(
+        "name", ["Index", "Viterbi", "Sampler", "Forward", "Backward", "Sweep"]
+    )
     def test_types(self, name):
         cls = getattr(_tsls, name)
         assert isinstance(cls, type)
         assert cls.__module__ == "_tsls"
         assert cls.__name__ == name
 
-    def test_subclasses(self):
-        # tsls.Index, tsls.Hmm and tsls.Sweep are subclasses, with their own
-        # attributes
+    def test_index_subclass(self):
+        # tsls.Index is a subclass, with its own attributes
         class Index(_tsls.Index):
             def __init__(self, ts):
                 self.ts = ts
                 super().__init__(tables_dict(ts))
 
-        class Hmm(_tsls.Hmm):
-            def __init__(self, index):
-                self.index = index
-                super().__init__(index)
-
-        class Sweep(_tsls.Sweep):
-            def __init__(self, index):
-                self.index = index
-                super().__init__(index)
-
         ts = example_ts()
         index = Index(ts)
         assert index.ts is ts
         assert len(index.num_alleles) == NUM_SITES
-        hmm = Hmm(index)
-        assert hmm.index is index
-        result = hmm.viterbi(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
+        viterbi = _tsls.Viterbi(index)
+        result = viterbi.run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE, 0, NUM_SITES)
         assert list(result[3][: result[0]]) == [1]
-        sweep = Sweep(index)
-        assert sweep.index is index
-        probabilities, _ = sweep.allele_probabilities(
-            haplotype(NODE_HAPLOTYPES[1]), RATE, RATE
-        )
-        assert list(np.argmax(probabilities, axis=1)) == NODE_HAPLOTYPES[1]
+
+    @pytest.mark.parametrize("cls", TYPES)
+    def test_subclasses(self, cls):
+        # The classes of tsls are subclasses, with their own attributes
+        class Subclass(cls):
+            def __init__(self, index):
+                self.index = index
+                super().__init__(index)
+
+        index = example_index()
+        algorithm = Subclass(index)
+        assert algorithm.index is index
+        h = haplotype(NODE_HAPLOTYPES[1])
+        assert_results_equal(run_object(algorithm, h), run_object(cls(index), h))
