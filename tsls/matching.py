@@ -653,7 +653,7 @@ class Viterbi(_tsls.Viterbi):
         return self._viterbi_path(result, start, end)
 
 
-class PathSampler(_tsls.Sampler):
+class PathSampler(_tsls.PathSampler):
     """
     Draws copying paths for a haplotype from their posterior distribution
     under the Li and Stephens HMM: each run is a pass of the forward
@@ -821,7 +821,7 @@ class Backward(_tsls.Backward):
         return CompressedMatrix(self.index.ts, *arrays)
 
 
-class AlleleProbabilities(_tsls.Sweep):
+class AlleleProbabilities(_tsls.AlleleProbabilities):
     """
     The probability that each site of a haplotype was copied from a node
     with each allele, by the forward and backward algorithms of

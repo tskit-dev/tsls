@@ -395,19 +395,21 @@ out:
         return ret;                                                                     \
     }
 
-/* A sweep has no checks to switch on. */
+/* A tsls_allele_probabilities_t has no checks to switch on. */
 static int
-sweep_alloc(tsls_sweep_t *sweep, const tsls_index_t *index, int model, int flags)
+allele_probabilities_alloc(tsls_allele_probabilities_t *allele_probabilities,
+    const tsls_index_t *index, int model, int flags)
 {
     (void) flags;
-    return tsls_sweep_alloc(sweep, index, model);
+    return tsls_allele_probabilities_alloc(allele_probabilities, index, model);
 }
 
 DEFINE_ALGORITHM(Viterbi, viterbi, tsls_viterbi_alloc, true)
-DEFINE_ALGORITHM(Sampler, sampler, tsls_sampler_alloc, true)
+DEFINE_ALGORITHM(PathSampler, path_sampler, tsls_path_sampler_alloc, true)
 DEFINE_ALGORITHM(Forward, forward, tsls_forward_alloc, true)
 DEFINE_ALGORITHM(Backward, backward, tsls_backward_alloc, true)
-DEFINE_ALGORITHM(Sweep, sweep, sweep_alloc, false)
+DEFINE_ALGORITHM(
+    AlleleProbabilities, allele_probabilities, allele_probabilities_alloc, false)
 
 /*===================================================================
  * Inputs and outputs of the runs
@@ -875,14 +877,14 @@ static PyTypeObject ViterbiType = {
 };
 
 /*===================================================================
- * Sampler
+ * PathSampler
  *===================================================================
  */
 
 /* Returns (path_length, left, right, parent, matched_haplotype,
  * log_likelihood). */
 static PyObject *
-Sampler_run(Sampler *self, PyObject *args, PyObject *kwds)
+PathSampler_run(PathSampler *self, PyObject *args, PyObject *kwds)
 {
     int err;
     PyObject *ret = NULL;
@@ -900,7 +902,7 @@ Sampler_run(Sampler *self, PyObject *args, PyObject *kwds)
     size_t num_edges;
     int start, end;
 
-    if (Sampler_check_state(self) != 0) {
+    if (PathSampler_check_state(self) != 0) {
         goto out;
     }
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|$O", kwlist, &haplotype,
@@ -922,7 +924,7 @@ Sampler_run(Sampler *self, PyObject *args, PyObject *kwds)
         goto out;
     }
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_sampler_run(self->sampler, PyArray_DATA(inputs.haplotype),
+    err = tsls_path_sampler_run(self->path_sampler, PyArray_DATA(inputs.haplotype),
         PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), seed_value,
         (tsk_id_t) start, (tsk_id_t) end, PyArray_DATA(path.match), &num_edges,
         PyArray_DATA(path.left), PyArray_DATA(path.right), PyArray_DATA(path.parent),
@@ -940,23 +942,23 @@ out:
     return ret;
 }
 
-static PyMethodDef Sampler_methods[] = {
-    { "run", (PyCFunction) Sampler_run, METH_VARARGS | METH_KEYWORDS,
+static PyMethodDef PathSampler_methods[] = {
+    { "run", (PyCFunction) PathSampler_run, METH_VARARGS | METH_KEYWORDS,
         "Draws a copying path from its posterior distribution given the "
         "haplotype." },
     { NULL } /* Sentinel */
 };
 
-static PyTypeObject SamplerType = {
+static PyTypeObject PathSamplerType = {
     // clang-format off
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "_tsls.Sampler",
-    .tp_basicsize = sizeof(Sampler),
-    .tp_dealloc = (destructor) Sampler_dealloc,
+    .tp_name = "_tsls.PathSampler",
+    .tp_basicsize = sizeof(PathSampler),
+    .tp_dealloc = (destructor) PathSampler_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Sampler objects",
-    .tp_methods = Sampler_methods,
-    .tp_init = (initproc) Sampler_init,
+    .tp_doc = "PathSampler objects",
+    .tp_methods = PathSampler_methods,
+    .tp_init = (initproc) PathSampler_init,
     .tp_new = PyType_GenericNew,
     // clang-format on
 };
@@ -1119,7 +1121,7 @@ static PyTypeObject BackwardType = {
 };
 
 /*===================================================================
- * Sweep
+ * AlleleProbabilities
  *===================================================================
  */
 
@@ -1131,7 +1133,7 @@ static PyTypeObject BackwardType = {
  * the haplotype, with a column for each allele of the site with the most
  * alleles, and normalisation_factor is that of the forward algorithm. */
 static PyObject *
-Sweep_run(Sweep *self, PyObject *args, PyObject *kwds)
+AlleleProbabilities_run(AlleleProbabilities *self, PyObject *args, PyObject *kwds)
 {
     int err;
     PyObject *ret = NULL;
@@ -1147,7 +1149,7 @@ Sweep_run(Sweep *self, PyObject *args, PyObject *kwds)
     npy_intp dims[2];
     size_t j;
 
-    if (Sweep_check_state(self) != 0) {
+    if (AlleleProbabilities_check_state(self) != 0) {
         goto out;
     }
     if (!PyArg_ParseTupleAndKeywords(
@@ -1170,9 +1172,10 @@ Sweep_run(Sweep *self, PyObject *args, PyObject *kwds)
     }
 
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_sweep_run(self->sweep, PyArray_DATA(inputs.haplotype),
-        PyArray_DATA(inputs.recombination), PyArray_DATA(inputs.mismatch), num_alleles,
-        PyArray_DATA(normalisation_factor), PyArray_DATA(probabilities));
+    err = tsls_allele_probabilities_run(self->allele_probabilities,
+        PyArray_DATA(inputs.haplotype), PyArray_DATA(inputs.recombination),
+        PyArray_DATA(inputs.mismatch), num_alleles, PyArray_DATA(normalisation_factor),
+        PyArray_DATA(probabilities));
     Py_END_ALLOW_THREADS
     if (err != 0) {
         handle_library_error(err);
@@ -1186,23 +1189,23 @@ out:
     return ret;
 }
 
-static PyMethodDef Sweep_methods[] = {
-    { "run", (PyCFunction) Sweep_run, METH_VARARGS | METH_KEYWORDS,
+static PyMethodDef AlleleProbabilities_methods[] = {
+    { "run", (PyCFunction) AlleleProbabilities_run, METH_VARARGS | METH_KEYWORDS,
         "Returns the probability that each site was copied from a node with "
         "each allele, and the normalisation factors of the forward algorithm." },
     { NULL } /* Sentinel */
 };
 
-static PyTypeObject SweepType = {
+static PyTypeObject AlleleProbabilitiesType = {
     // clang-format off
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "_tsls.Sweep",
-    .tp_basicsize = sizeof(Sweep),
-    .tp_dealloc = (destructor) Sweep_dealloc,
+    .tp_name = "_tsls.AlleleProbabilities",
+    .tp_basicsize = sizeof(AlleleProbabilities),
+    .tp_dealloc = (destructor) AlleleProbabilities_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Sweep objects",
-    .tp_methods = Sweep_methods,
-    .tp_init = (initproc) Sweep_init,
+    .tp_doc = "AlleleProbabilities objects",
+    .tp_methods = AlleleProbabilities_methods,
+    .tp_init = (initproc) AlleleProbabilities_init,
     .tp_new = PyType_GenericNew,
     // clang-format on
 };
@@ -1251,10 +1254,10 @@ init_tsls(void)
         PyTypeObject *type;
     } algorithm_types[] = {
         { "Viterbi", &ViterbiType },
-        { "Sampler", &SamplerType },
+        { "PathSampler", &PathSamplerType },
         { "Forward", &ForwardType },
         { "Backward", &BackwardType },
-        { "Sweep", &SweepType },
+        { "AlleleProbabilities", &AlleleProbabilitiesType },
     };
     size_t j;
     if (module == NULL) {

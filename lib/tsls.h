@@ -495,10 +495,10 @@ typedef struct {
     tsls_sample_link_t end, left;
     double left_cost;
     double log_likelihood;
-} tsls_sampler_t;
+} tsls_path_sampler_t;
 
-/* A node has a slot of a tsls_sweep_t while it is in the tree. This is
- * what a walk to the root reads for the node in a slot. */
+/* A node has a slot of a tsls_allele_probabilities_t while it is in the
+ * tree. This is what a walk to the root reads for the node in a slot. */
 typedef struct {
     /* The sums of 1, f, g and f * g over the nodes below the node,
      * including itself */
@@ -528,7 +528,7 @@ typedef struct {
 } tsls_slot_value_t;
 
 /* The state of the two passes that give the probability of each allele at
- * each site of a haplotype (see tsls_sweep_run, and the
+ * each site of a haplotype (see tsls_allele_probabilities_run, and the
  * method in hmm.c). The index is borrowed. */
 typedef struct {
     const tsls_index_t *index;
@@ -571,7 +571,7 @@ typedef struct {
      * |f * g| over the nodes that have been in the tree since the sums
      * were last set from the values of the nodes, which no sum over some
      * of those nodes has been larger than, and the number of changes made
-     * to the sums since then (see tsls_sweep_sum_error) */
+     * to the sums since then (see tsls_allele_probabilities_sum_error) */
     double size_f;
     double size_g;
     double size_fg;
@@ -579,7 +579,7 @@ typedef struct {
     /* The least y of the nodes that have entered the tree since the values
      * of the nodes were last computed one by one, or infinity if none
      * has: their values are the smallest beside S (see
-     * tsls_sweep_frame_is_exact) */
+     * tsls_allele_probabilities_frame_is_exact) */
     double min_entered;
     /* The current frame */
     double P;
@@ -608,7 +608,7 @@ typedef struct {
     double *leave_value;
     size_t num_left;
     size_t leave_capacity;
-} tsls_sweep_t;
+} tsls_allele_probabilities_t;
 
 int tsls_compressed_matrix_alloc(
     tsls_compressed_matrix_t *self, size_t num_sites, size_t block_size);
@@ -663,14 +663,14 @@ size_t tsls_viterbi_get_total_memory(tsls_viterbi_t *self);
 int tsls_viterbi_release_memory(tsls_viterbi_t *self);
 int tsls_viterbi_print_state(tsls_viterbi_t *self, FILE *out);
 
-int tsls_sampler_alloc(
-    tsls_sampler_t *self, const tsls_index_t *index, int model, int flags);
-int tsls_sampler_free(tsls_sampler_t *self);
+int tsls_path_sampler_alloc(
+    tsls_path_sampler_t *self, const tsls_index_t *index, int model, int flags);
+int tsls_path_sampler_free(tsls_path_sampler_t *self);
 /* Draw a copying path for the haplotype over the sites [start, end) with
  * probability equal to its posterior probability. The draws are a function
  * of the seed. The path's segments are listed from right to left, and
  * log_likelihood is set to the log of the likelihood of the haplotype. */
-int tsls_sampler_run(tsls_sampler_t *self, const tsls_allele_t *haplotype,
+int tsls_path_sampler_run(tsls_path_sampler_t *self, const tsls_allele_t *haplotype,
     const double *recombination_probability, const double *mismatch_probability,
     uint64_t seed, tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype,
     size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
@@ -692,20 +692,22 @@ int tsls_backward_run(tsls_backward_t *self, const tsls_allele_t *haplotype,
     const double *recombination_probability, const double *mismatch_probability,
     const double *forward_normalisation_factor, tsls_compressed_matrix_t *output);
 
-/* Initialise the sweep for the specified index, which must outlive it, and
- * likelihood model (TSLS_MODEL_ALL_NODES etc.). A sweep is for one thread at
- * a time, and sweeps in different threads can share an index. */
-int tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index, int model);
-int tsls_sweep_free(tsls_sweep_t *self);
+/* Initialise for the specified index, which must outlive it, and likelihood
+ * model (TSLS_MODEL_ALL_NODES etc.). An object is for one thread at a time,
+ * and objects in different threads can share an index. */
+int tsls_allele_probabilities_alloc(
+    tsls_allele_probabilities_t *self, const tsls_index_t *index, int model);
+int tsls_allele_probabilities_free(tsls_allele_probabilities_t *self);
 /* Set probabilities[j * num_alleles + a] to the probability that site j of
  * the haplotype was copied from a node with allele a, given the alleles of
  * the haplotype, and normalisation_factor[j] to the normalisation factor of
  * the forward algorithm at site j. The probabilities and
  * normalisation_factor have an entry for each site. num_alleles is at least the number
  * of alleles of every site. The memory of a run is kept for the runs after it. */
-int tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_probability, const double *mismatch_probability,
-    tsk_size_t num_alleles, double *normalisation_factor, double *probabilities);
+int tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
+    const tsls_allele_t *haplotype, const double *recombination_probability,
+    const double *mismatch_probability, tsk_size_t num_alleles,
+    double *normalisation_factor, double *probabilities);
 
 #define tsls_safe_free(pointer)                                                         \
     do {                                                                                \

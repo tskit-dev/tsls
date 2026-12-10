@@ -20,11 +20,11 @@
  *   for its traceback.
  * - tsls_forward_t and tsls_backward_t compute the forward and backward
  *   matrices.
- * - tsls_sampler_t draws a path from its posterior distribution, in a
+ * - tsls_path_sampler_t draws a path from its posterior distribution, in a
  *   forward pass and a traceback.
- * - tsls_sweep_t computes the posterior probability of each allele at each
- *   site. It keeps a value for every node of its tree, and shares nothing
- *   with the others but the index.
+ * - tsls_allele_probabilities_t computes the posterior probability of each
+ *   allele at each site. It keeps a value for every node of its tree, and
+ *   shares nothing with the others but the index.
  *
  * What an algorithm needs of the tree updates is in the arguments that it
  * passes them (see tsls_state_update_tree).
@@ -45,7 +45,7 @@
  *
  * A site is processed in one of two ways. Dense processing visits every
  * node with a value, and is what the forward and backward algorithms and
- * the sampler always do. Sparse processing, in Viterbi only, visits just
+ * the path sampler always do. Sparse processing, in Viterbi only, visits just
  * the nodes that mismatch at the site, which it finds from a numbering of
  * the tree: a tree is numbered if it has at least sparse_min_sites sites,
  * and a site of a numbered tree is sparse when it can be and dense
@@ -1614,7 +1614,7 @@ tsls_state_coalesce_likelihoods(tsls_state_t *self, const bool match_sites)
 /* Compute the number of nodes in the tree that inherit the likelihood of
  * each likelihood node. If stamp is not NULL, the number is computed for
  * the nodes without a likelihood that have one below them too, which are
- * stamped with the site (see tsls_sampler_draw_node). */
+ * stamped with the site (see tsls_path_sampler_draw_node). */
 static ALWAYS_INLINE void
 tsls_state_compute_num_inheriting(tsls_state_t *self, const int32_t *restrict num_below,
     int32_t *restrict num_inheriting, tsk_id_t *restrict stamp, const tsk_id_t site)
@@ -2185,15 +2185,15 @@ out:
 }
 
 /*===================================================================
- * Sampler
+ * Path sampler
  *===================================================================
  */
 
-/* What the sampler keeps of the nodes that have left the tree (see
+/* What the path sampler keeps of the nodes that have left the tree (see
  * tsls_state_update_tree): their total weight, and one of them drawn with
  * probability in proportion to its weight. */
 static inline void
-tsls_sampler_left_node(tsls_sampler_t *self, int num_left)
+tsls_path_sampler_left_node(tsls_path_sampler_t *self, int num_left)
 {
     const tsls_likelihood_t *restrict L = self->state.likelihood;
     const tsk_id_t *restrict left = self->state.likelihood_nodes_tmp;
@@ -2221,7 +2221,7 @@ tsls_sampler_left_node(tsls_sampler_t *self, int num_left)
  * Shift by the best cost before summing to retain the normalisation factor
  * even when every unnormalised probability would underflow. */
 static double
-tsls_sampler_total_cost(const tsls_sampler_t *self)
+tsls_path_sampler_total_cost(const tsls_path_sampler_t *self)
 {
     const tsk_id_t *nodes = self->state.likelihood_nodes;
     const tsls_likelihood_t *L = self->state.likelihood;
@@ -2243,8 +2243,8 @@ tsls_sampler_total_cost(const tsls_sampler_t *self)
  * has the same weight. Use the residual of the draw as a rank and descend
  * by subtree size, skipping groups rooted at other listed nodes. */
 static tsls_sample_link_t
-tsls_sampler_draw_node(
-    tsls_sampler_t *self, tsk_id_t site, uint64_t stream, double total_cost)
+tsls_path_sampler_draw_node(
+    tsls_path_sampler_t *self, tsk_id_t site, uint64_t stream, double total_cost)
 {
     double target = tsls_draw_uniform(self->seed, site, stream, 0);
     double value, mass;
@@ -2291,19 +2291,20 @@ tsls_sampler_draw_node(
  * independent of the destination, so all destinations share this draw.
  * The caller has folded each source's transition rate into its cost. */
 static tsls_sample_link_t
-tsls_sampler_draw_source(tsls_sampler_t *self, tsk_id_t site, double stay_mass_cost,
-    double left_cost, double total_cost)
+tsls_path_sampler_draw_source(tsls_path_sampler_t *self, tsk_id_t site,
+    double stay_mass_cost, double left_cost, double total_cost)
 {
     if (isfinite(left_cost)
         && tsls_draw_uniform(self->seed, site, TSLS_STREAM_FROM_LEFT, 0)
                < exp(total_cost - left_cost)) {
         return self->left;
     }
-    return tsls_sampler_draw_node(self, site, TSLS_STREAM_STAY, stay_mass_cost);
+    return tsls_path_sampler_draw_node(self, site, TSLS_STREAM_STAY, stay_mass_cost);
 }
 
 static int
-tsls_sampler_process_site(tsls_sampler_t *self, tsk_id_t site, tsls_allele_t state)
+tsls_path_sampler_process_site(
+    tsls_path_sampler_t *self, tsk_id_t site, tsls_allele_t state)
 {
     const tsls_index_t *index = self->state.index;
     tsls_likelihood_t *L = self->state.likelihood;
@@ -2323,7 +2324,7 @@ tsls_sampler_process_site(tsls_sampler_t *self, tsk_id_t site, tsls_allele_t sta
     /* Between sites the normalised weights initially sum to one. Sum the
      * continuous part directly if any nodes left, to avoid cancellation. */
     double staying = site == self->start_site || isfinite(self->left_cost)
-                         ? tsls_sampler_total_cost(self)
+                         ? tsls_path_sampler_total_cost(self)
                          : 0;
     double leaving
         = self->left_cost + (tsls_model_is_conserving(self->state.model) ? 0 : rho_cost);
@@ -2331,7 +2332,7 @@ tsls_sampler_process_site(tsls_sampler_t *self, tsk_id_t site, tsls_allele_t sta
     double recomb_cost = source_cost + log(n);
     if (site > self->start_site && isfinite(source_cost)) {
         self->predecessor[site - self->start_site]
-            = tsls_sampler_draw_source(self, site, staying, leaving, source_cost);
+            = tsls_path_sampler_draw_source(self, site, staying, leaving, source_cost);
         /* Draw a switch if U/(1-U) is below the odds of recombining
          * against staying. A single path visits one destination per site,
          * so the same U can serve all destinations. */
@@ -2354,7 +2355,7 @@ tsls_sampler_process_site(tsls_sampler_t *self, tsk_id_t site, tsls_allele_t sta
     }
     clear_touched_allelic_state(self->state.tree, touched, num_touched);
     tsls_state_unset_allelic_state(&self->state, site);
-    double total_cost = tsls_sampler_total_cost(self);
+    double total_cost = tsls_path_sampler_total_cost(self);
     if (!isfinite(total_cost)) {
         return TSLS_ERR_ZERO_PATH_WEIGHT;
     }
@@ -2363,7 +2364,7 @@ tsls_sampler_process_site(tsls_sampler_t *self, tsk_id_t site, tsls_allele_t sta
         L[self->state.likelihood_nodes[j]].value -= total_cost;
     }
     if (site == self->end_site - 1) {
-        self->end = tsls_sampler_draw_node(self, site, TSLS_STREAM_END, 0);
+        self->end = tsls_path_sampler_draw_node(self, site, TSLS_STREAM_END, 0);
     }
     tsls_state_coalesce_likelihoods(&self->state, true);
     return 0;
@@ -2371,8 +2372,8 @@ tsls_sampler_process_site(tsls_sampler_t *self, tsk_id_t site, tsls_allele_t sta
 
 /* The forward pass that samples a path, over the sites [start, end). */
 static int WARN_UNUSED
-tsls_sampler_run_sites(
-    tsls_sampler_t *self, tsk_id_t start, tsk_id_t end, const tsls_allele_t *haplotype)
+tsls_path_sampler_run_sites(tsls_path_sampler_t *self, tsk_id_t start, tsk_id_t end,
+    const tsls_allele_t *haplotype)
 {
     int ret = 0;
     tsk_tree_position_t tp;
@@ -2426,13 +2427,13 @@ tsls_sampler_run_sites(
             entering.site = self->last_site;
             num_left = tsls_state_update_tree(
                 &self->state, &tp, &entering, NULL, num_below, children);
-            tsls_sampler_left_node(self, num_left);
+            tsls_path_sampler_left_node(self, num_left);
             tsls_state_remove_left_nodes(&self->state, num_left, NULL);
         }
         if (self->state.flags & TSLS_EXTENDED_CHECKS) {
             tsls_state_check(&self->state);
         }
-        ret = tsls_sampler_process_site(self, site, haplotype[site]);
+        ret = tsls_path_sampler_process_site(self, site, haplotype[site]);
         if (ret != 0) {
             goto out;
         }
@@ -2446,7 +2447,7 @@ out:
 /* Follow the sampled links, visiting the trees to read the copied alleles
  * and to distinguish a switch back to the same node across a gap. */
 static int
-tsls_sampler_run_traceback(tsls_sampler_t *self, tsk_id_t start, tsk_id_t end,
+tsls_path_sampler_run_traceback(tsls_path_sampler_t *self, tsk_id_t start, tsk_id_t end,
     tsls_allele_t *match, size_t *path_length, double *left, double *right,
     tsk_id_t *parent)
 {
@@ -2497,7 +2498,8 @@ out:
 }
 
 int
-tsls_sampler_alloc(tsls_sampler_t *self, const tsls_index_t *index, int model, int flags)
+tsls_path_sampler_alloc(
+    tsls_path_sampler_t *self, const tsls_index_t *index, int model, int flags)
 {
     int ret = 0;
     const size_t N = index->num_nodes;
@@ -2527,7 +2529,7 @@ out:
 }
 
 int
-tsls_sampler_free(tsls_sampler_t *self)
+tsls_path_sampler_free(tsls_path_sampler_t *self)
 {
     tsls_large_free_array(self->num_below, self->state.num_nodes);
     tsls_large_free_array(self->num_inheriting, self->state.num_nodes);
@@ -2541,7 +2543,7 @@ tsls_sampler_free(tsls_sampler_t *self)
 }
 
 int
-tsls_sampler_run(tsls_sampler_t *self, const tsls_allele_t *haplotype,
+tsls_path_sampler_run(tsls_path_sampler_t *self, const tsls_allele_t *haplotype,
     const double *recombination_probability, const double *mismatch_probability,
     uint64_t seed, tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype,
     size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
@@ -2562,9 +2564,9 @@ tsls_sampler_run(tsls_sampler_t *self, const tsls_allele_t *haplotype,
         &self->state, recombination_probability, mismatch_probability);
     self->seed = seed;
     self->log_likelihood = 0;
-    ret = tsls_sampler_run_sites(self, start, end, haplotype);
+    ret = tsls_path_sampler_run_sites(self, start, end, haplotype);
     if (ret == 0) {
-        ret = tsls_sampler_run_traceback(self, start, end, matched_haplotype,
+        ret = tsls_path_sampler_run_traceback(self, start, end, matched_haplotype,
             path_length, path_left, path_right, path_parent);
         *log_likelihood = self->log_likelihood;
     }
@@ -4651,15 +4653,15 @@ tsls_viterbi_get_total_memory(tsls_viterbi_t *self)
 }
 
 /*===================================================================
- * Sweep
+ * Allele probabilities
  *===================================================================
  */
 
-/* A tsls_sweep_t gives the probability that each site of a haplotype was
- * copied from a node with each allele, which is the sum over those nodes
- * of the product of the forward and backward values, without storing
- * either matrix. It has its own state, which is as large as a tree, and
- * shares nothing with the algorithms above but the index.
+/* A tsls_allele_probabilities_t gives the probability that each site of a
+ * haplotype was copied from a node with each allele, which is the sum over
+ * those nodes of the product of the forward and backward values, without
+ * storing either matrix. It has its own state, which is as large as a
+ * tree, and shares nothing with the algorithms above but the index.
  *
  * At a site where the haplotype is missing, every node has the same
  * emission, so the forward recursion applies one affine map to the value
@@ -4696,11 +4698,11 @@ tsls_viterbi_get_total_memory(tsls_viterbi_t *self)
  * also cancel for a node that entered the tree since the last break, whose
  * f is negative. So each pass keeps the sum of the sizes of what has been
  * in its sums, from which it estimates the rounding error of a site (see
- * tsls_sweep_sum_error). A site whose error may be more than
- * TSLS_SWEEP_TOLERANCE is computed from the values of the nodes one by
- * one, in which nothing cancels: in the forward pass as a break, and in
- * the backward pass by a pass over the nodes, after which the sums are set
- * from the values of the nodes again.
+ * tsls_allele_probabilities_sum_error). A site whose error may be more than
+ * TSLS_ALLELE_PROBABILITIES_TOLERANCE is computed from the values of the
+ * nodes one by one, in which nothing cancels: in the forward pass as a
+ * break, and in the backward pass by a pass over the nodes, after which
+ * the sums are set from the values of the nodes again.
  *
  * A node has a slot while it is in the tree, and the state of the nodes
  * is by slot, so that it is as large as the tree and not as the tree
@@ -4712,7 +4714,7 @@ tsls_viterbi_get_total_memory(tsls_viterbi_t *self)
 /* The most that rounding in the sums may change the sum of the forward or
  * backward values at a site, as a part of it, or the probability of an
  * allele */
-#define TSLS_SWEEP_TOLERANCE 1e-9
+#define TSLS_ALLELE_PROBABILITIES_TOLERANCE 1e-9
 
 /* The sums over the nodes below a node, including itself */
 #define SUM_N  0
@@ -4721,7 +4723,7 @@ tsls_viterbi_get_total_memory(tsls_viterbi_t *self)
 #define SUM_FG 3
 
 int
-tsls_sweep_free(tsls_sweep_t *self)
+tsls_allele_probabilities_free(tsls_allele_probabilities_t *self)
 {
     tsls_safe_free(self->slot);
     tsls_safe_free(self->returning);
@@ -4746,11 +4748,12 @@ tsls_sweep_free(tsls_sweep_t *self)
     return 0;
 }
 
-/* The index is borrowed, and must not be changed or freed while the sweep
- * is in use. An index can be shared between sweeps (including in
- * different threads). */
+/* The index is borrowed, and must not be changed or freed while this is in
+ * use. An index can be shared between objects (including in different
+ * threads). */
 int
-tsls_sweep_alloc(tsls_sweep_t *self, const tsls_index_t *index, int model)
+tsls_allele_probabilities_alloc(
+    tsls_allele_probabilities_t *self, const tsls_index_t *index, int model)
 {
     int ret = 0;
     const size_t N = TSK_MAX(index->num_nodes, 1);
@@ -4793,7 +4796,7 @@ out:
 
 /* Empty the tree, at the start of a pass. */
 static void
-tsls_sweep_clear_tree(tsls_sweep_t *self)
+tsls_allele_probabilities_clear_tree(tsls_allele_probabilities_t *self)
 {
     memset(self->slot, 0xff, TSK_MAX(self->index->num_nodes, 1) * sizeof(*self->slot));
     self->num_slots = 0;
@@ -4820,7 +4823,7 @@ tsls_sweep_clear_tree(tsls_sweep_t *self)
  * terms that have been in it (size_f etc.): each change rounds the sum,
  * which is never larger than that. */
 static inline double
-tsls_sweep_sum_error(const tsls_sweep_t *self)
+tsls_allele_probabilities_sum_error(const tsls_allele_probabilities_t *self)
 {
     return (double) (self->num_updates + 2) * DBL_EPSILON;
 }
@@ -4834,17 +4837,19 @@ tsls_sweep_sum_error(const tsls_sweep_t *self)
  * that is much smaller than S, as when a rate is much smaller than those
  * of the sites before it, the value is lost. */
 static inline bool
-tsls_sweep_frame_is_exact(const tsls_sweep_t *self, double increment)
+tsls_allele_probabilities_frame_is_exact(
+    const tsls_allele_probabilities_t *self, double increment)
 {
     const double S = self->S + increment;
 
     return increment == 0
-           || (self->min_entered + S) * TSLS_SWEEP_TOLERANCE >= S * DBL_EPSILON;
+           || (self->min_entered + S) * TSLS_ALLELE_PROBABILITIES_TOLERANCE
+                  >= S * DBL_EPSILON;
 }
 
 /* Returns the slot given to node u, which is entering the tree. */
 static inline int32_t
-tsls_sweep_enter(tsls_sweep_t *self, tsk_id_t u)
+tsls_allele_probabilities_enter(tsls_allele_probabilities_t *self, tsk_id_t u)
 {
     int32_t s;
     tsls_slot_value_t *value;
@@ -4870,7 +4875,7 @@ tsls_sweep_enter(tsls_sweep_t *self, tsk_id_t u)
 
 /* Free the slot of a node that has left the tree. */
 static inline void
-tsls_sweep_leave(tsls_sweep_t *self, int32_t s)
+tsls_allele_probabilities_leave(tsls_allele_probabilities_t *self, int32_t s)
 {
     self->slot[self->value[s].node] = -1;
     self->value[s].node = TSK_NULL;
@@ -4881,7 +4886,7 @@ tsls_sweep_leave(tsls_sweep_t *self, int32_t s)
 
 /* Note that the node in slot s may have left the tree, if it has no edges. */
 static inline void
-tsls_sweep_check_isolated(tsls_sweep_t *self, int32_t s)
+tsls_allele_probabilities_check_isolated(tsls_allele_probabilities_t *self, int32_t s)
 {
     if (self->tree[s].parent == -1 && self->tree[s].num_children == 0
         && self->value[s].isolated_at != self->tree_change) {
@@ -4892,13 +4897,14 @@ tsls_sweep_check_isolated(tsls_sweep_t *self, int32_t s)
 }
 
 static inline bool
-tsls_sweep_has_left(const tsls_sweep_t *self, int32_t s)
+tsls_allele_probabilities_has_left(const tsls_allele_probabilities_t *self, int32_t s)
 {
     return self->tree[s].parent == -1 && self->tree[s].num_children == 0;
 }
 
 static int WARN_UNUSED
-tsls_sweep_expand_snapshots(tsls_sweep_t *self, size_t num_values)
+tsls_allele_probabilities_expand_snapshots(
+    tsls_allele_probabilities_t *self, size_t num_values)
 {
     int ret = 0;
     const size_t size = self->snap_size + num_values;
@@ -4928,7 +4934,7 @@ out:
 /* Store the f of the nodes in the tree as snapshot key: of the roots, and
  * of the nodes whose f differs from their parent's. */
 static int WARN_UNUSED
-tsls_sweep_store_snapshot(tsls_sweep_t *self, tsk_id_t key)
+tsls_allele_probabilities_store_snapshot(tsls_allele_probabilities_t *self, tsk_id_t key)
 {
     int ret = 0;
     const tsls_slot_tree_t *restrict tree = self->tree;
@@ -4936,7 +4942,7 @@ tsls_sweep_store_snapshot(tsls_sweep_t *self, tsk_id_t key)
     size_t size;
     int32_t s, p;
 
-    ret = tsls_sweep_expand_snapshots(self, (size_t) self->num_slots);
+    ret = tsls_allele_probabilities_expand_snapshots(self, (size_t) self->num_slots);
     if (ret != 0) {
         goto out;
     }
@@ -4961,7 +4967,7 @@ out:
 /* Set the snap_value of every node in the tree from snapshot key: a node
  * that was not stored has the value of its nearest ancestor that was. */
 static void
-tsls_sweep_load_snapshot(tsls_sweep_t *self, tsk_id_t key)
+tsls_allele_probabilities_load_snapshot(tsls_allele_probabilities_t *self, tsk_id_t key)
 {
     const tsls_slot_tree_t *restrict tree = self->tree;
     tsls_slot_value_t *restrict value = self->value;
@@ -4992,7 +4998,8 @@ tsls_sweep_load_snapshot(tsls_sweep_t *self, tsk_id_t key)
 /* Give the nodes of the site's mutations that are in the tree their
  * alleles. A later mutation on a node replaces an earlier one. */
 static void
-tsls_sweep_mark_mutations(tsls_sweep_t *self, tsk_id_t site)
+tsls_allele_probabilities_mark_mutations(
+    tsls_allele_probabilities_t *self, tsk_id_t site)
 {
     const tsls_index_t *index = self->index;
     const tsk_size_t stop = index->site_mutations_offset[site + 1];
@@ -5009,10 +5016,12 @@ tsls_sweep_mark_mutations(tsls_sweep_t *self, tsk_id_t site)
 }
 
 /* Returns the allele at the site of the node in slot s, after
- * tsls_sweep_mark_mutations: that of its nearest ancestor with a mutation,
- * or the ancestral state. The nodes passed on the way are given it too. */
+ * tsls_allele_probabilities_mark_mutations: that of its nearest ancestor
+ * with a mutation, or the ancestral state. The nodes passed on the way are
+ * given it too. */
 static inline tsls_allele_t
-tsls_sweep_node_allele(tsls_sweep_t *self, int32_t s, tsk_id_t site)
+tsls_allele_probabilities_node_allele(
+    tsls_allele_probabilities_t *self, int32_t s, tsk_id_t site)
 {
     const tsls_slot_tree_t *restrict tree = self->tree;
     tsls_slot_value_t *restrict value = self->value;
@@ -5037,7 +5046,8 @@ tsls_sweep_node_allele(tsls_sweep_t *self, int32_t s, tsk_id_t site)
 /* Insert the edge from p to c in the forward pass. A node that enters the
  * tree has the value 0. */
 static inline void
-tsls_sweep_insert_edge_forward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
+tsls_allele_probabilities_insert_edge_forward(
+    tsls_allele_probabilities_t *self, tsk_id_t p, tsk_id_t c)
 {
     const tsk_id_t nodes[2] = { p, c };
     int32_t s;
@@ -5045,7 +5055,7 @@ tsls_sweep_insert_edge_forward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
 
     for (j = 0; j < 2; j++) {
         if (self->slot[nodes[j]] == -1) {
-            s = tsls_sweep_enter(self, nodes[j]);
+            s = tsls_allele_probabilities_enter(self, nodes[j]);
             self->value[s].f = -self->S;
             self->total_f -= self->S;
             self->size_f += self->S;
@@ -5060,7 +5070,8 @@ tsls_sweep_insert_edge_forward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
 /* Apply the edge removals and insertions of the tree position, which has
  * just moved to the next tree, in the forward pass. */
 static int WARN_UNUSED
-tsls_sweep_update_tree_forward(tsls_sweep_t *self, const tsk_tree_position_t *tp)
+tsls_allele_probabilities_update_tree_forward(
+    tsls_allele_probabilities_t *self, const tsk_tree_position_t *tp)
 {
     int ret = 0;
     const tsls_index_t *index = self->index;
@@ -5079,11 +5090,11 @@ tsls_sweep_update_tree_forward(tsls_sweep_t *self, const tsk_tree_position_t *tp
         s = self->slot[out[j].parent];
         tree[c].parent = -1;
         tree[s].num_children--;
-        tsls_sweep_check_isolated(self, c);
-        tsls_sweep_check_isolated(self, s);
+        tsls_allele_probabilities_check_isolated(self, c);
+        tsls_allele_probabilities_check_isolated(self, s);
     }
     for (j = tp->in.start; j != tp->in.stop; j += tp->direction) {
-        tsls_sweep_insert_edge_forward(self, in[j].parent, in[j].child);
+        tsls_allele_probabilities_insert_edge_forward(self, in[j].parent, in[j].child);
     }
     if (self->num_left + (size_t) self->num_isolated > self->leave_capacity) {
         capacity = TSK_MAX(TSK_MAX(self->num_left + (size_t) self->num_isolated,
@@ -5111,7 +5122,7 @@ tsls_sweep_update_tree_forward(tsls_sweep_t *self, const tsk_tree_position_t *tp
     }
     for (k = 0; k < self->num_isolated; k++) {
         s = self->isolated[k];
-        if (tsls_sweep_has_left(self, s)) {
+        if (tsls_allele_probabilities_has_left(self, s)) {
             self->leave_position[self->num_left] = tp->interval.left;
             self->leave_node[self->num_left] = self->value[s].node;
             self->leave_value[self->num_left] = self->value[s].f;
@@ -5119,7 +5130,7 @@ tsls_sweep_update_tree_forward(tsls_sweep_t *self, const tsk_tree_position_t *tp
             self->left_total += self->P * (self->value[s].f + self->S);
             self->total_f -= self->value[s].f;
             self->num_updates++;
-            tsls_sweep_leave(self, s);
+            tsls_allele_probabilities_leave(self, s);
         }
     }
     if (self->num_tree == 0) {
@@ -5134,7 +5145,7 @@ out:
 
 /* The forward pass, which sets the normalisation factor of each site. */
 static int WARN_UNUSED
-tsls_sweep_forward(tsls_sweep_t *self, double *nf)
+tsls_allele_probabilities_forward(tsls_allele_probabilities_t *self, double *nf)
 {
     int ret = 0;
     const tsls_index_t *index = self->index;
@@ -5152,7 +5163,7 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
     bool valid, framed;
 
     tsk_tree_position_init(&tp, index->tree_sequence, 0);
-    tsls_sweep_clear_tree(self);
+    tsls_allele_probabilities_clear_tree(self);
     ret = seek_tree_position(&tp, position[0]);
     if (ret != 0) {
         goto out;
@@ -5160,7 +5171,8 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
     in = tsls_index_get_edges(index, tp.in.order);
     for (j = tp.in.start; j != tp.in.stop; j += tp.direction) {
         if (seek_edge_covers(&tp, &in[j], position[0])) {
-            tsls_sweep_insert_edge_forward(self, in[j].parent, in[j].child);
+            tsls_allele_probabilities_insert_edge_forward(
+                self, in[j].parent, in[j].child);
         }
     }
     /* Every node in the tree starts with the same value. T is the sum of
@@ -5181,7 +5193,7 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
             valid = tsk_tree_position_next(&tp);
             assert(valid);
             (void) valid;
-            ret = tsls_sweep_update_tree_forward(self, &tp);
+            ret = tsls_allele_probabilities_update_tree_forward(self, &tp);
             if (ret != 0) {
                 goto out;
             }
@@ -5210,9 +5222,11 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
             /* The site is a break if the values of the nodes would not be
              * known well enough in the frame, or their sum, which is the
              * normalisation factor, from the sum that is kept */
-            if (total > 0 && tsls_sweep_frame_is_exact(self, b / (self->P * a))
-                && P * (self->size_f + S * self->num_tree) * tsls_sweep_sum_error(self)
-                       <= TSLS_SWEEP_TOLERANCE * total) {
+            if (total > 0
+                && tsls_allele_probabilities_frame_is_exact(self, b / (self->P * a))
+                && P * (self->size_f + S * self->num_tree)
+                           * tsls_allele_probabilities_sum_error(self)
+                       <= TSLS_ALLELE_PROBABILITIES_TOLERANCE * total) {
                 framed = true;
                 self->P = P / total;
                 self->S = S;
@@ -5226,16 +5240,17 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
             self->pre_P[site] = self->P;
             self->pre_S[site] = self->S;
             self->pre_b[site] = b;
-            ret = tsls_sweep_store_snapshot(self, site);
+            ret = tsls_allele_probabilities_store_snapshot(self, site);
             if (ret != 0) {
                 goto out;
             }
-            tsls_sweep_mark_mutations(self, site);
+            tsls_allele_probabilities_mark_mutations(self, site);
             total = 0;
             for (s = 0; s < self->num_slots; s++) {
                 if (value[s].node != TSK_NULL) {
                     x = (a * (self->P * (value[s].f + self->S)) + b)
-                        * emission_probability(tsls_sweep_node_allele(self, s, site),
+                        * emission_probability(
+                            tsls_allele_probabilities_node_allele(self, s, site),
                             h[site], mu[site], num_alleles);
                     value[s].f = x;
                     total += x;
@@ -5265,7 +5280,7 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
         nf[site] = total;
     }
     if (!self->is_break[num_sites - 1]) {
-        ret = tsls_sweep_store_snapshot(self, num_sites);
+        ret = tsls_allele_probabilities_store_snapshot(self, num_sites);
     }
 out:
     tsk_tree_position_free(&tp);
@@ -5277,7 +5292,7 @@ out:
  * error of the sums is estimated from. The numbers of nodes below are up
  * to date. */
 static void
-tsls_sweep_rebuild_sums(tsls_sweep_t *self)
+tsls_allele_probabilities_rebuild_sums(tsls_allele_probabilities_t *self)
 {
     tsls_slot_tree_t *restrict tree = self->tree;
     tsls_slot_value_t *restrict value = self->value;
@@ -5337,7 +5352,8 @@ tsls_sweep_rebuild_sums(tsls_sweep_t *self)
  * the tree has the backward value 0, and the f that it left with in the
  * forward pass. */
 static inline void
-tsls_sweep_insert_edge_backward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
+tsls_allele_probabilities_insert_edge_backward(
+    tsls_allele_probabilities_t *self, tsk_id_t p, tsk_id_t c)
 {
     const tsk_id_t nodes[2] = { p, c };
     tsls_slot_tree_t *restrict tree = self->tree;
@@ -5347,7 +5363,7 @@ tsls_sweep_insert_edge_backward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
 
     for (j = 0; j < 2; j++) {
         if (self->slot[nodes[j]] == -1) {
-            s = tsls_sweep_enter(self, nodes[j]);
+            s = tsls_allele_probabilities_enter(self, nodes[j]);
             value = &self->value[s];
             value->f = self->returning[nodes[j]];
             /* The value of the node is entering_value in the frame */
@@ -5381,8 +5397,8 @@ tsls_sweep_insert_edge_backward(tsls_sweep_t *self, tsk_id_t p, tsk_id_t c)
 /* Apply the edge removals and insertions of the tree position, which has
  * just moved to the previous tree, in the backward pass. */
 static void
-tsls_sweep_update_tree_backward(
-    tsls_sweep_t *self, const tsk_tree_position_t *tp, size_t *num_returned)
+tsls_allele_probabilities_update_tree_backward(tsls_allele_probabilities_t *self,
+    const tsk_tree_position_t *tp, size_t *num_returned)
 {
     const tsls_index_t *index = self->index;
     const tsls_edge_t *restrict out = tsls_index_get_edges(index, tp->out.order);
@@ -5407,8 +5423,8 @@ tsls_sweep_update_tree_backward(
         s = self->slot[out[j].parent];
         tree[c].parent = -1;
         tree[s].num_children--;
-        tsls_sweep_check_isolated(self, c);
-        tsls_sweep_check_isolated(self, s);
+        tsls_allele_probabilities_check_isolated(self, c);
+        tsls_allele_probabilities_check_isolated(self, s);
         self->num_updates++;
         for (; s != -1; s = tree[s].parent) {
             tree[s].sums[SUM_N] -= tree[c].sums[SUM_N];
@@ -5418,16 +5434,16 @@ tsls_sweep_update_tree_backward(
         }
     }
     for (j = tp->in.start; j != tp->in.stop; j += tp->direction) {
-        tsls_sweep_insert_edge_backward(self, in[j].parent, in[j].child);
+        tsls_allele_probabilities_insert_edge_backward(self, in[j].parent, in[j].child);
     }
     for (k = 0; k < self->num_isolated; k++) {
         s = self->isolated[k];
-        if (tsls_sweep_has_left(self, s)) {
+        if (tsls_allele_probabilities_has_left(self, s)) {
             value = &self->value[s];
             self->total_f -= value->f;
             self->total_g -= value->g;
             self->total_fg -= value->f * value->g;
-            tsls_sweep_leave(self, s);
+            tsls_allele_probabilities_leave(self, s);
         }
     }
 }
@@ -5436,7 +5452,8 @@ tsls_sweep_update_tree_backward(
  * at each site as it goes. nf is the normalisation factors of the forward
  * pass, and Q has num_columns values for each site. */
 static int WARN_UNUSED
-tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, double *Q)
+tsls_allele_probabilities_backward(
+    tsls_allele_probabilities_t *self, const double *nf, size_t num_columns, double *Q)
 {
     int ret = 0;
     const tsls_index_t *index = self->index;
@@ -5464,7 +5481,7 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
     bool valid, rebuild;
 
     tsk_tree_position_init(&tp, index->tree_sequence, 0);
-    tsls_sweep_clear_tree(self);
+    tsls_allele_probabilities_clear_tree(self);
     ret = seek_tree_position(&tp, position[num_sites - 1]);
     if (ret != 0) {
         goto out;
@@ -5472,14 +5489,15 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
     in = tsls_index_get_edges(index, tp.in.order);
     for (j = tp.in.start; j != tp.in.stop; j += tp.direction) {
         if (seek_edge_covers(&tp, &in[j], position[num_sites - 1])) {
-            tsls_sweep_insert_edge_backward(self, in[j].parent, in[j].child);
+            tsls_allele_probabilities_insert_edge_backward(
+                self, in[j].parent, in[j].child);
         }
     }
     /* The backward values start at 1, and the f are those after the last
      * site, unless it is a break */
     rebuild = false;
     if (!self->is_break[num_sites - 1]) {
-        tsls_sweep_load_snapshot(self, num_sites);
+        tsls_allele_probabilities_load_snapshot(self, num_sites);
         rebuild = true;
     }
     for (s = 0; s < self->num_slots; s++) {
@@ -5496,7 +5514,7 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
             valid = tsk_tree_position_prev(&tp);
             assert(valid);
             (void) valid;
-            tsls_sweep_update_tree_backward(self, &tp, &num_returned);
+            tsls_allele_probabilities_update_tree_backward(self, &tp, &num_returned);
         }
         if (site < num_sites - 1) {
             /* The transition from the site after this one */
@@ -5506,7 +5524,7 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
                   / (tsls_model_num_nodes(index, self->model, site + 1) * nf[site + 1]);
             scale = self->P * a;
             if (TSLS_SMALL_FRAME < scale && scale < TSLS_LARGE_FRAME
-                && tsls_sweep_frame_is_exact(self, shift / scale)) {
+                && tsls_allele_probabilities_frame_is_exact(self, shift / scale)) {
                 self->P = scale;
                 self->S += shift / self->P;
             } else {
@@ -5526,12 +5544,12 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
         match = 1 - (num_alleles - 1) * mu[site];
         row = Q + (size_t) site * num_columns;
         if (self->is_break[site]) {
-            tsls_sweep_load_snapshot(self, site);
-            tsls_sweep_mark_mutations(self, site);
+            tsls_allele_probabilities_load_snapshot(self, site);
+            tsls_allele_probabilities_mark_mutations(self, site);
             a = 1 - rho[site];
             for (s = 0; s < self->num_slots; s++) {
                 if (value[s].node != TSK_NULL) {
-                    allele = tsls_sweep_node_allele(self, s, site);
+                    allele = tsls_allele_probabilities_node_allele(self, s, site);
                     emission
                         = emission_probability(allele, h[site], mu[site], num_alleles);
                     backward = TSK_MAX(self->P * (value[s].g + self->S), DBL_MIN);
@@ -5548,11 +5566,11 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
             self->P = 1;
             self->S = 0;
             self->min_entered = INFINITY;
-            tsls_sweep_rebuild_sums(self);
+            tsls_allele_probabilities_rebuild_sums(self);
             next_total = self->total_g;
         } else {
             if (rebuild) {
-                tsls_sweep_rebuild_sums(self);
+                tsls_allele_probabilities_rebuild_sums(self);
             }
             scale = self->frame_P[site] * self->P;
             SF = self->frame_S[site];
@@ -5560,15 +5578,15 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
              * probabilities of the alleles, which sum to 1, are known well
              * enough from the sums */
             total = self->P * (self->total_g + self->S * self->num_tree);
-            error = tsls_sweep_sum_error(self);
+            error = tsls_allele_probabilities_sum_error(self);
             if (total > 0
                 && self->P * (self->size_g + self->S * self->num_tree) * error
-                       <= TSLS_SWEEP_TOLERANCE * total
+                       <= TSLS_ALLELE_PROBABILITIES_TOLERANCE * total
                 && scale
                            * (self->size_fg + self->S * self->size_f + SF * self->size_g
                                + SF * self->S * self->num_tree)
                            * error
-                       <= TSLS_SWEEP_TOLERANCE) {
+                       <= TSLS_ALLELE_PROBABILITIES_TOLERANCE) {
                 /* The nodes below a mutation have its allele, apart from
                  * those below the mutations under it: what is below a
                  * mutation is taken from the allele of its parent, or from
@@ -5597,19 +5615,20 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
                 row[index->ancestral_state[site]] += ancestral;
             } else {
                 /* From the values of the nodes, which are not negative */
-                tsls_sweep_mark_mutations(self, site);
+                tsls_allele_probabilities_mark_mutations(self, site);
                 total = 0;
                 for (s = 0; s < self->num_slots; s++) {
                     if (value[s].node != TSK_NULL) {
                         forward = self->frame_P[site] * (value[s].f + SF);
                         backward = self->P * (value[s].g + self->S);
-                        row[tsls_sweep_node_allele(self, s, site)] += forward * backward;
+                        row[tsls_allele_probabilities_node_allele(self, s, site)]
+                            += forward * backward;
                         total += backward;
                     }
                 }
                 if (self->num_updates > 0) {
                     /* The sums are of the nodes that are in the tree now */
-                    tsls_sweep_rebuild_sums(self);
+                    tsls_allele_probabilities_rebuild_sums(self);
                 }
             }
             self->P *= match;
@@ -5638,9 +5657,10 @@ out:
  * The probabilities of a site sum to 1, up to rounding. The memory that a
  * run needs is kept for the runs after it. */
 int
-tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_probability, const double *mismatch_probability,
-    tsk_size_t num_alleles, double *normalisation_factor, double *probabilities)
+tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
+    const tsls_allele_t *haplotype, const double *recombination_probability,
+    const double *mismatch_probability, tsk_size_t num_alleles,
+    double *normalisation_factor, double *probabilities)
 {
     int ret = 0;
     const tsls_index_t *index = self->index;
@@ -5666,11 +5686,11 @@ tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
         self->snap_size = 0;
         self->num_left = 0;
         memset(self->is_break, 0, index->num_sites * sizeof(*self->is_break));
-        ret = tsls_sweep_forward(self, normalisation_factor);
+        ret = tsls_allele_probabilities_forward(self, normalisation_factor);
         if (ret != 0) {
             goto out;
         }
-        ret = tsls_sweep_backward(
+        ret = tsls_allele_probabilities_backward(
             self, normalisation_factor, (size_t) num_alleles, probabilities);
     }
 out:

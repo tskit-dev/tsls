@@ -40,11 +40,12 @@ viterbi_run(tsls_viterbi_t *viterbi, const params_t *params, tsk_id_t start,
 }
 
 static int
-sampler_run(tsls_sampler_t *sampler, const params_t *params, tsk_id_t start,
-    tsk_id_t end, const tsls_allele_t *h, tsls_allele_t *match, size_t *path_length,
-    double *left, double *right, tsk_id_t *parent, double *log_likelihood)
+path_sampler_run(tsls_path_sampler_t *path_sampler, const params_t *params,
+    tsk_id_t start, tsk_id_t end, const tsls_allele_t *h, tsls_allele_t *match,
+    size_t *path_length, double *left, double *right, tsk_id_t *parent,
+    double *log_likelihood)
 {
-    return tsls_sampler_run(sampler, h, params->recombination_probability,
+    return tsls_path_sampler_run(path_sampler, h, params->recombination_probability,
         params->mismatch_probability, params->seed, start, end, match, path_length, left,
         right, parent, log_likelihood);
 }
@@ -1195,8 +1196,8 @@ typedef struct {
     tsls_viterbi_t viterbi[NUM_VITERBI];
     tsls_forward_t forward;
     tsls_backward_t backward;
-    tsls_sampler_t sampler;
-    tsls_sweep_t sweep;
+    tsls_path_sampler_t path_sampler;
+    tsls_allele_probabilities_t allele_probabilities;
     tsk_size_t num_sites;
     tsk_size_t num_nodes;
     /* The total number of sites processed sparsely by each Viterbi */
@@ -1265,10 +1266,11 @@ fixture_init(fixture_t *self)
     ret = tsls_backward_alloc(
         &self->backward, &self->index, self->model, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_sampler_alloc(
-        &self->sampler, &self->index, self->model, TSLS_EXTENDED_CHECKS);
+    ret = tsls_path_sampler_alloc(
+        &self->path_sampler, &self->index, self->model, TSLS_EXTENDED_CHECKS);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_sweep_alloc(&self->sweep, &self->index, self->model);
+    ret = tsls_allele_probabilities_alloc(
+        &self->allele_probabilities, &self->index, self->model);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     fixture_check_num_tree_nodes(self);
 }
@@ -1283,8 +1285,8 @@ fixture_free(fixture_t *self)
     }
     tsls_forward_free(&self->forward);
     tsls_backward_free(&self->backward);
-    tsls_sampler_free(&self->sampler);
-    tsls_sweep_free(&self->sweep);
+    tsls_path_sampler_free(&self->path_sampler);
+    tsls_allele_probabilities_free(&self->allele_probabilities);
     reference_free(&self->reference);
     tsls_index_free(&self->index);
     tsk_treeseq_free(&self->ts);
@@ -1513,7 +1515,7 @@ check_viterbi(fixture_t *self, const params_t *params, const tsls_allele_t *h)
     check_viterbi_window(self, params, 0, (tsk_id_t) self->num_sites, h, CHECK_EXACT);
 }
 
-/* Check the sweep's probability of copying a node with each allele at each
+/* Check the probability of copying a node with each allele at each
  * site, and the normalisation factors, against the forward and backward values
  * F and B and the normalisation factors c of the reference. */
 static void
@@ -1532,8 +1534,8 @@ check_allele_probabilities(fixture_t *self, const params_t *params,
     double total;
     tsk_size_t j, u, a;
 
-    ret = tsls_sweep_run(&self->sweep, h, params->recombination_probability,
-        params->mismatch_probability, A, norm, Q);
+    ret = tsls_allele_probabilities_run(&self->allele_probabilities, h,
+        params->recombination_probability, params->mismatch_probability, A, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     for (j = 0; j < m; j++) {
         CU_ASSERT(is_close(norm[j], c[j]));
@@ -1570,8 +1572,8 @@ check_sample_path(fixture_t *self, const params_t *params, const tsls_allele_t *
     int ret;
 
     CU_ASSERT_FATAL(m > 0 && m <= MAX_TEST_SITES);
-    ret = sampler_run(&self->sampler, params, 0, (tsk_id_t) m, h, match, &length, left,
-        right, parent, &ll);
+    ret = path_sampler_run(&self->path_sampler, params, 0, (tsk_id_t) m, h, match,
+        &length, left, right, parent, &ll);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_FATAL(length > 0 && length <= m);
     CU_ASSERT_EQUAL(left[length - 1], 0);
@@ -2081,7 +2083,7 @@ test_no_sites(void)
     tsls_viterbi_t viterbi;
     tsls_forward_t forward;
     tsls_backward_t backward;
-    tsls_sweep_t sweep;
+    tsls_allele_probabilities_t allele_probabilities;
     tsls_compressed_matrix_t matrix;
     params_t params = { rho, mu, 0, 0, false };
     tsls_allele_t h[1] = { 0 };
@@ -2114,12 +2116,14 @@ test_no_sites(void)
     ret = backward_run(&backward, &params, h, norm, &matrix);
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT_EQUAL(tsls_compressed_matrix_get_total_values(&matrix), 0);
-    ret = tsls_sweep_alloc(&sweep, &index, TSLS_MODEL_ALL_NODES);
+    ret = tsls_allele_probabilities_alloc(
+        &allele_probabilities, &index, TSLS_MODEL_ALL_NODES);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_sweep_run(&sweep, h, rho, mu, 1, norm, left);
+    ret = tsls_allele_probabilities_run(
+        &allele_probabilities, h, rho, mu, 1, norm, left);
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT_EQUAL(norm[0], 1);
-    tsls_sweep_free(&sweep);
+    tsls_allele_probabilities_free(&allele_probabilities);
     ret = viterbi_run(&viterbi, &params, 0, 0, h, match, &path_length, left, right,
         parent, left_min, left_max, NULL);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_SITE_RANGE);
@@ -2148,7 +2152,7 @@ test_bad_arguments(void)
     tsls_viterbi_t viterbi;
     tsls_forward_t forward;
     tsls_backward_t backward;
-    tsls_sweep_t sweep;
+    tsls_allele_probabilities_t allele_probabilities;
     tsls_compressed_matrix_t matrix;
     params_t params = { rho, mu, 0, 0, false };
     const int bad_models[] = { -1, 3, 100 };
@@ -2168,9 +2172,10 @@ test_bad_arguments(void)
         ret = tsls_viterbi_alloc(&viterbi, &index, bad_models[j], 0);
         CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
         tsls_viterbi_free(&viterbi);
-        ret = tsls_sweep_alloc(&sweep, &index, bad_models[j]);
+        ret = tsls_allele_probabilities_alloc(
+            &allele_probabilities, &index, bad_models[j]);
         CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
-        tsls_sweep_free(&sweep);
+        tsls_allele_probabilities_free(&allele_probabilities);
     }
     /* Without the extended checks that the other tests run with */
     ret = tsls_viterbi_alloc(&viterbi, &index, TSLS_MODEL_ALL_NODES, 0);
@@ -2279,15 +2284,15 @@ test_match_impossible(void)
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     ret = forward_run(&fixture.forward, &params, h, &matrix);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
-    ret = sampler_run(&fixture.sampler, &params, 0, 3, h, result.match,
+    ret = path_sampler_run(&fixture.path_sampler, &params, 0, 3, h, result.match,
         &result.path_length, result.left, result.right, result.parent, &log_likelihood);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_ZERO_PATH_WEIGHT);
     /* With or without an allele at the site that has no nodes */
-    ret = tsls_sweep_run(
-        &fixture.sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_allele_probabilities_run(&fixture.allele_probabilities, h, rho_values,
+        mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
-    ret = tsls_sweep_run(
-        &fixture.sweep, missing, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_allele_probabilities_run(&fixture.allele_probabilities, missing,
+        rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     /* The error says why, if the rates there are extreme */
     rho_values[1] = 0;
@@ -3121,11 +3126,11 @@ test_missing_data(void)
     }
 }
 
-/* The allele probabilities of a sweep for haplotypes that are mostly
+/* The allele probabilities for haplotypes that are mostly
  * missing, as when imputing: the sites with no allele are not passes over
  * the nodes. */
 static void
-test_sweep(void)
+test_allele_probabilities(void)
 {
     int ret;
     const double num_trees_hint[] = { 0, 6, 30 };
@@ -3140,8 +3145,8 @@ test_sweep(void)
     double norm[MAX_TEST_SITES];
     double other_norm[MAX_TEST_SITES];
     fixture_t fixture;
-    tsls_sweep_t *sweep = &fixture.sweep;
-    tsls_sweep_t other;
+    tsls_allele_probabilities_t *allele_probabilities = &fixture.allele_probabilities;
+    tsls_allele_probabilities_t other;
     uint64_t rng;
     uint64_t seed;
     size_t j, k, x;
@@ -3183,42 +3188,43 @@ test_sweep(void)
     constant_rates(m, 0.02, 0.01, rho_values, mu_values);
     make_query(&fixture, &rng, h);
 
-    /* A sweep keeps the memory of its runs, and nothing else: a new sweep
-     * gives the same values as one that has run other haplotypes */
+    /* A tsls_allele_probabilities_t keeps the memory of its runs, and
+     * nothing else: a new one gives the same values as one that has run
+     * other haplotypes */
     check_forward_backward(&fixture, &params, h);
     for (site = 0; site < m; site += 3) {
         h[site] = TSLS_MISSING_DATA;
     }
-    ret = tsls_sweep_run(
-        sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_allele_probabilities_run(
+        allele_probabilities, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    CU_ASSERT(sweep->haplotype == NULL);
-    CU_ASSERT(sweep->recombination_probability == NULL);
-    CU_ASSERT(sweep->mismatch_probability == NULL);
-    ret = tsls_sweep_alloc(&other, &fixture.index, fixture.model);
+    CU_ASSERT(allele_probabilities->haplotype == NULL);
+    CU_ASSERT(allele_probabilities->recombination_probability == NULL);
+    CU_ASSERT(allele_probabilities->mismatch_probability == NULL);
+    ret = tsls_allele_probabilities_alloc(&other, &fixture.index, fixture.model);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_sweep_run(
+    ret = tsls_allele_probabilities_run(
         &other, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, other_norm, other_Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(memcmp(norm, other_norm, m * sizeof(*norm)), 0);
     CU_ASSERT_EQUAL(memcmp(Q, other_Q, m * REFERENCE_NUM_ALLELES * sizeof(*Q)), 0);
-    tsls_sweep_free(&other);
+    tsls_allele_probabilities_free(&other);
 
     /* Fewer columns than a site has alleles */
-    ret = tsls_sweep_run(
-        sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES - 1, norm, Q);
+    ret = tsls_allele_probabilities_run(allele_probabilities, h, rho_values, mu_values,
+        REFERENCE_NUM_ALLELES - 1, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
     /* An allele that the site does not have */
     h[m - 1] = REFERENCE_NUM_ALLELES;
-    ret = tsls_sweep_run(
-        sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_allele_probabilities_run(
+        allele_probabilities, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
     h[m - 1] = -2;
-    ret = tsls_sweep_run(
-        sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
+    ret = tsls_allele_probabilities_run(
+        allele_probabilities, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
 
-    /* The sweep still works after the errors */
+    /* It still works after the errors */
     h[m - 1] = TSLS_MISSING_DATA;
     check_forward_backward(&fixture, &params, h);
     fixture_free(&fixture);
@@ -3680,13 +3686,13 @@ test_tied_breakpoints(void)
     fixture_free(&fixture);
 }
 
-/* The sweep keeps sums over the nodes by adding and taking away, in which
- * the values of the nodes that are left are lost when nodes with nearly all
- * of the probability leave the tree, and a frame in which a small rate
- * after a large one is lost. It then computes the site from the values of
- * the nodes. */
+/* tsls_allele_probabilities_run keeps sums over the nodes by adding and
+ * taking away, in which the values of the nodes that are left are lost when
+ * nodes with nearly all of the probability leave the tree, and a frame in
+ * which a small rate after a large one is lost. It then computes the site
+ * from the values of the nodes. */
 static void
-test_sweep_precision(void)
+test_allele_probabilities_precision(void)
 {
     const double leaves_time[] = { 1, 0, 0, 0, 0 };
     /* Every node has allele A at the first two sites, so the haplotype
@@ -3770,7 +3776,7 @@ handle_cunit_error(void)
 }
 
 /* Run the tests in which the model matters with the fixtures in the
- * specified model: those that compare the HMMs and the sweep with the
+ * specified model: those that compare the algorithms with the
  * reference on trees that nodes enter and leave, and those of the rates
  * and the pruning, which depend on the number of nodes that a
  * recombination chooses among. They run fewer of their random examples
@@ -3788,12 +3794,12 @@ run_with_model(int model)
     test_best_node_returns();
     test_breakpoint_ranges();
     test_missing_data();
-    test_sweep();
+    test_allele_probabilities();
     test_pruning();
     test_certain_recombination();
     test_small_recombination();
     test_tied_breakpoints();
-    test_sweep_precision();
+    test_allele_probabilities_precision();
     fixture_model = TSLS_MODEL_ALL_NODES;
 }
 
@@ -3837,7 +3843,7 @@ main(int argc, char **argv)
         { "test_matrix_block_too_small", test_matrix_block_too_small },
         { "test_windows", test_windows },
         { "test_missing_data", test_missing_data },
-        { "test_sweep", test_sweep },
+        { "test_allele_probabilities", test_allele_probabilities },
         { "test_pruning", test_pruning },
         { "test_statistics", test_statistics },
         { "test_stamp_wraparound", test_stamp_wraparound },
@@ -3845,7 +3851,7 @@ main(int argc, char **argv)
         { "test_certain_recombination", test_certain_recombination },
         { "test_small_recombination", test_small_recombination },
         { "test_tied_breakpoints", test_tied_breakpoints },
-        { "test_sweep_precision", test_sweep_precision },
+        { "test_allele_probabilities_precision", test_allele_probabilities_precision },
         { "test_release_memory", test_release_memory },
         { "test_strerror", test_strerror },
         { "test_tree_nodes_model", test_tree_nodes_model },

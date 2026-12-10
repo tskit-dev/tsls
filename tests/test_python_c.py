@@ -432,18 +432,18 @@ def certain_recombination_norm(num_nodes):
 ALGORITHMS = {
     "viterbi": (_tsls.Viterbi, "run"),
     "viterbi_matrix": (_tsls.Viterbi, "run_matrix"),
-    "sampler": (_tsls.Sampler, "run"),
+    "path_sampler": (_tsls.PathSampler, "run"),
     "forward": (_tsls.Forward, "run"),
     "backward": (_tsls.Backward, "run"),
 }
 METHODS = list(ALGORITHMS)
 VITERBI_METHODS = ["viterbi", "viterbi_matrix"]
 # The methods that take a range of sites and return a path
-PATH_METHODS = ["viterbi", "viterbi_matrix", "sampler"]
+PATH_METHODS = ["viterbi", "viterbi_matrix", "path_sampler"]
 MATRIX_METHODS = ["forward", "backward"]
 # The types whose state can be checked as they run, and all the types
-CHECKED_TYPES = [_tsls.Viterbi, _tsls.Sampler, _tsls.Forward, _tsls.Backward]
-TYPES = [*CHECKED_TYPES, _tsls.Sweep]
+CHECKED_TYPES = [_tsls.Viterbi, _tsls.PathSampler, _tsls.Forward, _tsls.Backward]
+TYPES = [*CHECKED_TYPES, _tsls.AlleleProbabilities]
 # The statistics that a Viterbi run returns, in order
 STATISTICS = [
     "mean_traceback_size",
@@ -480,7 +480,7 @@ def run_method(run, method, h, recombination=RATE, mismatch=RATE, **kwargs):
     args = [h, recombination, mismatch]
     if method in PATH_METHODS:
         args.extend([0, NUM_SITES])
-        if method == "sampler":
+        if method == "path_sampler":
             kwargs.setdefault("seed", 1)
     elif method == "backward":
         args.append(forward_norm())
@@ -506,7 +506,7 @@ def assert_results_equal(result, expected):
     assert len(result) == len(expected)
     if isinstance(result[0], int):
         # A path, in arrays with room for a segment for each site: those of
-        # a Sampler, or those of a Viterbi, which has left_min and left_max
+        # a PathSampler, or those of a Viterbi, which has left_min and left_max
         assert result[0] == expected[0]
         arrays = [1, 2, 3] if len(result) == 6 else [1, 2, 3, 5, 6]
         result, expected = (
@@ -584,9 +584,9 @@ class TestAlgorithms:
         with pytest.raises(TypeError):
             cls(example_index(), **{name: 1})
 
-    def test_sweep_no_extended_checks(self):
+    def test_allele_probabilities_no_extended_checks(self):
         with pytest.raises(TypeError):
-            _tsls.Sweep(example_index(), extended_checks=1)
+            _tsls.AlleleProbabilities(example_index(), extended_checks=1)
 
     @pytest.mark.parametrize("cls", CHECKED_TYPES)
     def test_bad_extended_checks_type(self, cls):
@@ -619,14 +619,14 @@ class TestAlgorithms:
         with pytest.raises(TypeError):
             cls(index, 1, _tsls.MODEL_TREE_NODES, 0)
 
-    def test_sweep_positional_arguments(self):
+    def test_allele_probabilities_positional_arguments(self):
         h, recombination, mismatch = certain_recombination()
         index = isolated_node_index()
-        sweep = _tsls.Sweep(index, _tsls.MODEL_TREE_NODES)
-        norm = sweep.run(h, recombination, mismatch)[1]
+        allele_probabilities = _tsls.AlleleProbabilities(index, _tsls.MODEL_TREE_NODES)
+        norm = allele_probabilities.run(h, recombination, mismatch)[1]
         np.testing.assert_allclose(norm, certain_recombination_norm(NUM_NODES))
         with pytest.raises(TypeError):
-            _tsls.Sweep(index, _tsls.MODEL_TREE_NODES, 0)
+            _tsls.AlleleProbabilities(index, _tsls.MODEL_TREE_NODES, 0)
 
     @pytest.mark.parametrize("cls", TYPES)
     @pytest.mark.parametrize(("model", "num_nodes"), MODEL_NUM_NODES)
@@ -642,7 +642,7 @@ class TestAlgorithms:
             # The largest value at a site is that of one node
             result = algorithm.run_matrix(h, recombination, mismatch, 0, NUM_SITES)
             np.testing.assert_allclose(result[8][0], expected / NUM_NODES)
-        elif cls is _tsls.Sampler:
+        elif cls is _tsls.PathSampler:
             result = algorithm.run(h, recombination, mismatch, 0, NUM_SITES, seed=1)
             np.testing.assert_allclose(result[5], np.sum(np.log(expected)), atol=1e-12)
         elif cls is _tsls.Forward:
@@ -711,10 +711,12 @@ class TestAlgorithms:
         with pytest.raises(SystemError, match=f"{cls.__name__} not initialised"):
             run_method(run, method, haplotype(NODE_HAPLOTYPES[1]))
 
-    def test_sweep_uninitialised(self):
-        sweep = _tsls.Sweep.__new__(_tsls.Sweep)
-        with pytest.raises(SystemError, match="Sweep not initialised"):
-            sweep.run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
+    def test_allele_probabilities_uninitialised(self):
+        allele_probabilities = _tsls.AlleleProbabilities.__new__(
+            _tsls.AlleleProbabilities
+        )
+        with pytest.raises(SystemError, match="AlleleProbabilities not initialised"):
+            allele_probabilities.run(haplotype(NODE_HAPLOTYPES[1]), RATE, RATE)
 
     @pytest.mark.parametrize("cls", TYPES)
     def test_failed_init(self, cls):
@@ -864,7 +866,7 @@ class TestAlgorithms:
                 assert_results_equal(result, expected)
 
     @pytest.mark.parametrize(
-        "method", ["viterbi", "viterbi_matrix", "sampler", "forward"]
+        "method", ["viterbi", "viterbi_matrix", "path_sampler", "forward"]
     )
     def test_match_impossible(self, method):
         # No node has G at the first site, and there is no mismatch
@@ -1210,15 +1212,15 @@ class TestViterbi:
         assert not isinstance(excinfo.value, (ValueError, _tsls.LibraryError))
 
 
-class TestSampler:
+class TestPathSampler:
     """
-    Tests for the Sampler C Python interface.
+    Tests for the PathSampler C Python interface.
     """
 
     def test_run(self):
-        sampler = _tsls.Sampler(example_index())
+        path_sampler = _tsls.PathSampler(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
-        result = sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=1)
+        result = path_sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=1)
         assert isinstance(result, tuple)
         assert len(result) == 6
         path_length, left, right, parent, matched, log_likelihood = result
@@ -1242,21 +1244,21 @@ class TestSampler:
 
     def test_seed(self):
         # The path is a function of the seed
-        sampler = _tsls.Sampler(example_index())
+        path_sampler = _tsls.PathSampler(example_index())
         args = (haplotype(NODE_HAPLOTYPES[0]), np.full(NUM_SITES, 0.5), RATE)
         results = [
-            sampler.run(*args, 0, NUM_SITES, seed=seed)
+            path_sampler.run(*args, 0, NUM_SITES, seed=seed)
             for seed in [*range(20), np.uint64(2**64 - 1)]
         ]
-        again = sampler.run(*args, 0, NUM_SITES, seed=0)
+        again = path_sampler.run(*args, 0, NUM_SITES, seed=0)
         assert_results_equal(again, results[0])
         parents = {tuple(result[3][: result[0]]) for result in results}
         assert len(parents) > 1
 
     def test_window(self):
-        sampler = _tsls.Sampler(example_index())
+        path_sampler = _tsls.PathSampler(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
-        path_length, left, right, parent, matched, _ = sampler.run(
+        path_length, left, right, parent, matched, _ = path_sampler.run(
             h, RATE, RATE, 1, 2, seed=1
         )
         assert path_length == 1
@@ -1266,10 +1268,10 @@ class TestSampler:
         assert matched[1] == ALL_NODE_HAPLOTYPES[parent[0]][1]
 
     def test_keywords(self):
-        sampler = _tsls.Sampler(example_index())
+        path_sampler = _tsls.PathSampler(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
-        expected = sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=3)
-        result = sampler.run(
+        expected = path_sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=3)
+        result = path_sampler.run(
             haplotype=h,
             recombination=RATE,
             mismatch=RATE,
@@ -1280,44 +1282,44 @@ class TestSampler:
         assert_results_equal(result, expected)
 
     def test_no_seed(self):
-        sampler = _tsls.Sampler(example_index())
+        path_sampler = _tsls.PathSampler(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         for seed in [{}, {"seed": None}]:
             with pytest.raises(TypeError, match="seed"):
-                sampler.run(h, RATE, RATE, 0, NUM_SITES, **seed)
+                path_sampler.run(h, RATE, RATE, 0, NUM_SITES, **seed)
         # The seed is a keyword
         with pytest.raises(TypeError):
-            sampler.run(h, RATE, RATE, 0, NUM_SITES, 1)
+            path_sampler.run(h, RATE, RATE, 0, NUM_SITES, 1)
 
     def test_arguments(self):
-        sampler = _tsls.Sampler(example_index())
+        path_sampler = _tsls.PathSampler(example_index())
         args = [haplotype(NODE_HAPLOTYPES[0]), RATE, RATE, 0, NUM_SITES]
         for k in range(len(args)):
             with pytest.raises(TypeError):
-                sampler.run(*args[:k], seed=1)
+                path_sampler.run(*args[:k], seed=1)
         # There is no pruning, and every site is processed in full
         for name in ["prune_threshold", "sparse_min_sites"]:
             with pytest.raises(TypeError):
-                sampler.run(*args, seed=1, **{name: 1})
+                path_sampler.run(*args, seed=1, **{name: 1})
 
     @pytest.mark.parametrize(("start", "end"), [(0, 0), (-1, 2), (0, NUM_SITES + 1)])
     def test_bad_site_range(self, start, end):
-        sampler = _tsls.Sampler(example_index())
+        path_sampler = _tsls.PathSampler(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         with pytest.raises(ValueError, match="site range"):
-            sampler.run(h, RATE, RATE, start, end, seed=0)
+            path_sampler.run(h, RATE, RATE, start, end, seed=0)
 
     @pytest.mark.parametrize("name", ["recombination", "mismatch"])
     def test_bad_rate_value(self, name):
-        sampler = _tsls.Sampler(example_index())
+        path_sampler = _tsls.PathSampler(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         for bad_value in [-0.1, 1.1, np.nan, np.inf]:
             rates = {"recombination": RATE, "mismatch": RATE}
             rates[name] = np.full(NUM_SITES, bad_value)
             with pytest.raises(ValueError):
-                sampler.run(h, start=0, end=NUM_SITES, seed=0, **rates)
-        # The Sampler can be used after the error
-        result = sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=0)
+                path_sampler.run(h, start=0, end=NUM_SITES, seed=0, **rates)
+        # The PathSampler can be used after the error
+        result = path_sampler.run(h, RATE, RATE, 0, NUM_SITES, seed=0)
         assert result[0] > 0
 
 
@@ -1445,16 +1447,16 @@ class TestForwardBackward:
                 backward.run(h, RATE, RATE, norm)
 
 
-class TestSweep:
+class TestAlleleProbabilities:
     """
-    Tests for the Sweep C Python interface.
+    Tests for the AlleleProbabilities C Python interface.
     """
 
     def test_run(self):
         index = example_index()
-        sweep = _tsls.Sweep(index)
+        allele_probabilities = _tsls.AlleleProbabilities(index)
         h = haplotype(NODE_HAPLOTYPES[1])
-        result = sweep.run(h, RATE, RATE)
+        result = allele_probabilities.run(h, RATE, RATE)
         assert isinstance(result, tuple)
         assert len(result) == 2
         probabilities, norm = result
@@ -1475,9 +1477,9 @@ class TestSweep:
         # Every node is in the tree, so with no alleles they are equally
         # likely, and the probability of an allele is the fraction of the
         # nodes that have it
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         h = haplotype([_tsls.MISSING_DATA] * NUM_SITES)
-        probabilities, norm = sweep.run(h, RATE, RATE)
+        probabilities, norm = allele_probabilities.run(h, RATE, RATE)
         states = np.array(ALL_NODE_HAPLOTYPES)
         for allele in range(3):
             np.testing.assert_allclose(
@@ -1487,52 +1489,52 @@ class TestSweep:
         np.testing.assert_allclose(norm, 1 - np.array([1, 2, 1]) * RATE)
 
     def test_all_alleles(self):
-        sweep = _tsls.Sweep(acgt_index())
+        allele_probabilities = _tsls.AlleleProbabilities(acgt_index())
         h = haplotype(ACGT_NODE_HAPLOTYPES[0])
-        probabilities, _ = sweep.run(h, RATE, RATE)
+        probabilities, _ = allele_probabilities.run(h, RATE, RATE)
         assert probabilities.shape == (NUM_SITES, len(ACGT))
         assert list(np.argmax(probabilities, axis=1)) == ACGT_NODE_HAPLOTYPES[0]
 
     def test_keywords(self):
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         h = haplotype(NODE_HAPLOTYPES[1])
-        expected = sweep.run(h, RATE, RATE)
-        result = sweep.run(haplotype=h, recombination=RATE, mismatch=RATE)
+        expected = allele_probabilities.run(h, RATE, RATE)
+        result = allele_probabilities.run(haplotype=h, recombination=RATE, mismatch=RATE)
         for a, b in zip(result, expected):
             np.testing.assert_array_equal(a, b)
 
     def test_arguments(self):
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         args = [haplotype(NODE_HAPLOTYPES[1]), RATE, RATE]
         for k in range(len(args)):
             with pytest.raises(TypeError):
-                sweep.run(*args[:k])
+                allele_probabilities.run(*args[:k])
         with pytest.raises(TypeError):
-            sweep.run(*args, np.ones(NUM_SITES))
+            allele_probabilities.run(*args, np.ones(NUM_SITES))
         # The sites are not a window, and there is no pruning
         for name in ["start", "end", "prune_threshold", "normalisation_factor"]:
             with pytest.raises(TypeError):
-                sweep.run(*args, **{name: 0})
+                allele_probabilities.run(*args, **{name: 0})
 
     def test_repeated_runs(self):
         # A run leaves nothing for the runs after it but its memory
         index = example_index()
-        sweep = _tsls.Sweep(index)
+        allele_probabilities = _tsls.AlleleProbabilities(index)
         for _ in range(2):
             for h in NODE_HAPLOTYPES.values():
-                result = sweep.run(haplotype(h), RATE, RATE)
-                expected = _tsls.Sweep(index).run(haplotype(h), RATE, RATE)
+                result = allele_probabilities.run(haplotype(h), RATE, RATE)
+                expected = _tsls.AlleleProbabilities(index).run(haplotype(h), RATE, RATE)
                 for a, b in zip(result, expected):
                     np.testing.assert_array_equal(a, b)
 
     @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
     def test_haplotype_size(self, size):
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         with pytest.raises(ValueError, match="haplotype"):
-            sweep.run(np.zeros(size, dtype=np.int8), RATE, RATE)
+            allele_probabilities.run(np.zeros(size, dtype=np.int8), RATE, RATE)
 
     def test_bad_haplotype(self):
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         for bad_value in [
             np.zeros((NUM_SITES, 1), dtype=np.int8),
             ["A", "C", "G"],
@@ -1540,41 +1542,41 @@ class TestSweep:
             None,
         ]:
             with pytest.raises(ValueError):
-                sweep.run(bad_value, RATE, RATE)
+                allele_probabilities.run(bad_value, RATE, RATE)
         with pytest.raises(TypeError, match="Cannot cast"):
-            sweep.run(np.zeros(NUM_SITES, dtype=np.int64), RATE, RATE)
+            allele_probabilities.run(np.zeros(NUM_SITES, dtype=np.int64), RATE, RATE)
 
     @pytest.mark.parametrize("allele", [-2, -128, 2, 127])
     def test_bad_haplotype_allele(self, allele):
         # The first site has two alleles
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         with pytest.raises(ValueError, match="Haplotype allele"):
-            sweep.run(haplotype([allele, 0, 0]), RATE, RATE)
-        # The Sweep can be used after the error
-        sweep.run(haplotype([0, 0, 0]), RATE, RATE)
+            allele_probabilities.run(haplotype([allele, 0, 0]), RATE, RATE)
+        # The AlleleProbabilities can be used after the error
+        allele_probabilities.run(haplotype([0, 0, 0]), RATE, RATE)
 
     @pytest.mark.parametrize("name", ["recombination", "mismatch"])
     @pytest.mark.parametrize("size", [0, 1, NUM_SITES - 1, NUM_SITES + 1])
     def test_rate_size(self, name, size):
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         rates = {"recombination": RATE, "mismatch": RATE}
         rates[name] = np.full(size, 0.01)
         with pytest.raises(ValueError, match=f"Size of {name} array"):
-            sweep.run(haplotype(NODE_HAPLOTYPES[0]), **rates)
+            allele_probabilities.run(haplotype(NODE_HAPLOTYPES[0]), **rates)
 
     @pytest.mark.parametrize("name", ["recombination", "mismatch"])
     def test_bad_rate(self, name):
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         # The rates are arrays: a number is not a rate for every site
         for bad_value in [0.01, np.full((NUM_SITES, 1), 0.01), ["a", "b", "c"], None]:
             rates = {"recombination": RATE, "mismatch": RATE}
             rates[name] = bad_value
             with pytest.raises(ValueError):
-                sweep.run(haplotype(NODE_HAPLOTYPES[0]), **rates)
+                allele_probabilities.run(haplotype(NODE_HAPLOTYPES[0]), **rates)
 
     def test_array_like(self):
-        sweep = _tsls.Sweep(example_index())
-        expected = sweep.run(haplotype(NODE_HAPLOTYPES[0]), RATE, RATE)
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
+        expected = allele_probabilities.run(haplotype(NODE_HAPLOTYPES[0]), RATE, RATE)
         spaced = np.zeros(2 * NUM_SITES, dtype=np.int8)
         spaced[::2] = NODE_HAPLOTYPES[0]
         read_only = haplotype(NODE_HAPLOTYPES[0])
@@ -1585,31 +1587,31 @@ class TestSweep:
         haplotypes.append(read_only)
         for h in haplotypes:
             for rate in [RATE, list(RATE), tuple(RATE), spaced_rate[::2]]:
-                result = sweep.run(h, rate, rate)
+                result = allele_probabilities.run(h, rate, rate)
                 for a, b in zip(result, expected):
                     np.testing.assert_array_equal(a, b)
 
     def test_arguments_not_changed(self):
-        sweep = _tsls.Sweep(example_index())
+        allele_probabilities = _tsls.AlleleProbabilities(example_index())
         h = haplotype(NODE_HAPLOTYPES[0])
         recombination = np.full(NUM_SITES, 0.02)
         mismatch = np.full(NUM_SITES, 0.03)
-        sweep.run(h, recombination, mismatch)
+        allele_probabilities.run(h, recombination, mismatch)
         assert list(h) == NODE_HAPLOTYPES[0]
         assert np.all(recombination == 0.02)
         assert np.all(mismatch == 0.03)
 
     def test_match_impossible(self):
         # No node has G at the first site, and there is no mismatch
-        sweep = _tsls.Sweep(acgt_index())
+        allele_probabilities = _tsls.AlleleProbabilities(acgt_index())
         h = haplotype([ACGT.index("G"), 0, 0])
         zero = np.zeros(NUM_SITES)
         with pytest.raises(_tsls.MatchImpossible) as excinfo:
-            sweep.run(h, RATE, zero)
+            allele_probabilities.run(h, RATE, zero)
         assert not isinstance(excinfo.value, (ValueError, _tsls.LibraryError))
-        # The Sweep can be used after the error
+        # The AlleleProbabilities can be used after the error
         h = haplotype(ACGT_NODE_HAPLOTYPES[1])
-        probabilities, _ = sweep.run(h, RATE, zero)
+        probabilities, _ = allele_probabilities.run(h, RATE, zero)
         assert list(np.argmax(probabilities, axis=1)) == ACGT_NODE_HAPLOTYPES[1]
 
 
@@ -1630,8 +1632,8 @@ class TestModule:
             "MODEL_CONSERVING",
             "MODEL_TREE_NODES",
             "MatchImpossible",
-            "Sampler",
-            "Sweep",
+            "PathSampler",
+            "AlleleProbabilities",
             "Viterbi",
         }
 
@@ -1660,7 +1662,15 @@ class TestModule:
         assert not issubclass(_tsls.LibraryError, _tsls.MatchImpossible)
 
     @pytest.mark.parametrize(
-        "name", ["Index", "Viterbi", "Sampler", "Forward", "Backward", "Sweep"]
+        "name",
+        [
+            "Index",
+            "Viterbi",
+            "PathSampler",
+            "Forward",
+            "Backward",
+            "AlleleProbabilities",
+        ],
     )
     def test_types(self, name):
         cls = getattr(_tsls, name)
