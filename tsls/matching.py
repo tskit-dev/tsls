@@ -445,14 +445,14 @@ def _model_code(model):
     return _MODELS[model]
 
 
-def _site_rate(rate, num_sites):
+def _site_probability(probability, num_sites):
     """
-    Return the specified rate as an array with a value for each site, if it
-    is one value for all of them.
+    Return the specified probability as an array with a value for each
+    site, if it is one value for all of them.
     """
-    if np.ndim(rate) == 0:
-        rate = np.full(num_sites, rate, dtype=np.float64)
-    return rate
+    if np.ndim(probability) == 0:
+        probability = np.full(num_sites, probability, dtype=np.float64)
+    return probability
 
 
 def _check_index(index):
@@ -600,8 +600,8 @@ class Viterbi(_tsls.Viterbi):
             options["sparse_min_sites"] = sparse_min_sites
         result = super().run(
             h,
-            _site_rate(recombination, self.index.ts.num_sites),
-            _site_rate(mismatch, self.index.ts.num_sites),
+            _site_probability(recombination, self.index.ts.num_sites),
+            _site_probability(mismatch, self.index.ts.num_sites),
             start,
             end,
             **options,
@@ -644,8 +644,8 @@ class Viterbi(_tsls.Viterbi):
             options["prune_threshold"] = prune_threshold
         result = super().run_matrix(
             h,
-            _site_rate(recombination, self.index.ts.num_sites),
-            _site_rate(mismatch, self.index.ts.num_sites),
+            _site_probability(recombination, self.index.ts.num_sites),
+            _site_probability(mismatch, self.index.ts.num_sites),
             start,
             end,
             **options,
@@ -704,8 +704,8 @@ class Sampler(_tsls.Sampler):
             end = m
         k, left, right, parent, matched, ll = super().run(
             h,
-            _site_rate(recombination, m),
-            _site_rate(mismatch, m),
+            _site_probability(recombination, m),
+            _site_probability(mismatch, m),
             start,
             end,
             seed=seed,
@@ -758,8 +758,8 @@ class Forward(_tsls.Forward):
         """
         arrays = super().run(
             h,
-            _site_rate(recombination, self.index.ts.num_sites),
-            _site_rate(mismatch, self.index.ts.num_sites),
+            _site_probability(recombination, self.index.ts.num_sites),
+            _site_probability(mismatch, self.index.ts.num_sites),
         )
         return CompressedMatrix(self.index.ts, *arrays)
 
@@ -814,8 +814,8 @@ class Backward(_tsls.Backward):
         """
         arrays = super().run(
             h,
-            _site_rate(recombination, self.index.ts.num_sites),
-            _site_rate(mismatch, self.index.ts.num_sites),
+            _site_probability(recombination, self.index.ts.num_sites),
+            _site_probability(mismatch, self.index.ts.num_sites),
             normalisation_factor,
         )
         return CompressedMatrix(self.index.ts, *arrays)
@@ -886,8 +886,8 @@ class Sweep(_tsls.Sweep):
         """
         return super().run(
             h,
-            _site_rate(recombination, self.index.ts.num_sites),
-            _site_rate(mismatch, self.index.ts.num_sites),
+            _site_probability(recombination, self.index.ts.num_sites),
+            _site_probability(mismatch, self.index.ts.num_sites),
         )
 
 

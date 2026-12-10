@@ -18,8 +18,8 @@ static FILE *_devnull;
 /* The rates of a run and the options of a Viterbi run, as the tests pass
  * them around. */
 typedef struct {
-    const double *recombination_rate;
-    const double *mismatch_rate;
+    const double *recombination_probability;
+    const double *mismatch_probability;
     double prune_threshold;
     uint64_t seed;
     bool sample_ties;
@@ -34,9 +34,9 @@ viterbi_run(tsls_viterbi_t *viterbi, const params_t *params, tsk_id_t start,
     tsls_viterbi_options_t options
         = { params->prune_threshold, params->sample_ties, params->seed };
 
-    return tsls_viterbi_run(viterbi, h, params->recombination_rate,
-        params->mismatch_rate, &options, start, end, match, path_length, left, right,
-        parent, left_min, left_max, output);
+    return tsls_viterbi_run(viterbi, h, params->recombination_probability,
+        params->mismatch_probability, &options, start, end, match, path_length, left,
+        right, parent, left_min, left_max, output);
 }
 
 static int
@@ -44,25 +44,25 @@ sampler_run(tsls_sampler_t *sampler, const params_t *params, tsk_id_t start,
     tsk_id_t end, const tsls_allele_t *h, tsls_allele_t *match, size_t *path_length,
     double *left, double *right, tsk_id_t *parent, double *log_likelihood)
 {
-    return tsls_sampler_run(sampler, h, params->recombination_rate,
-        params->mismatch_rate, params->seed, start, end, match, path_length, left, right,
-        parent, log_likelihood);
+    return tsls_sampler_run(sampler, h, params->recombination_probability,
+        params->mismatch_probability, params->seed, start, end, match, path_length, left,
+        right, parent, log_likelihood);
 }
 
 static int
 forward_run(tsls_forward_t *forward, const params_t *params, const tsls_allele_t *h,
     tsls_compressed_matrix_t *output)
 {
-    return tsls_forward_run(
-        forward, h, params->recombination_rate, params->mismatch_rate, output);
+    return tsls_forward_run(forward, h, params->recombination_probability,
+        params->mismatch_probability, output);
 }
 
 static int
 backward_run(tsls_backward_t *backward, const params_t *params, const tsls_allele_t *h,
     const double *forward_normalisation_factor, tsls_compressed_matrix_t *output)
 {
-    return tsls_backward_run(backward, h, params->recombination_rate,
-        params->mismatch_rate, forward_normalisation_factor, output);
+    return tsls_backward_run(backward, h, params->recombination_probability,
+        params->mismatch_probability, forward_normalisation_factor, output);
 }
 
 /* A forest over [0, 10): roots 3 (above 0 and 1) and 4 (above 2) on [0, 5),
@@ -468,8 +468,8 @@ verify_params(tsls_viterbi_t *viterbi, tsls_forward_t *forward,
     }
     if (params->prune_threshold == 0 && !params->sample_ties) {
         /* These are the options of a run that is given none */
-        ret = tsls_viterbi_run(&fresh, h, params->recombination_rate,
-            params->mismatch_rate, NULL, 0, 4, match[1], &path_length[1], left[1],
+        ret = tsls_viterbi_run(&fresh, h, params->recombination_probability,
+            params->mismatch_probability, NULL, 0, 4, match[1], &path_length[1], left[1],
             right[1], parent[1], left_min[1], left_max[1], NULL);
         CU_ASSERT_EQUAL_FATAL(ret, 0);
     }
@@ -880,7 +880,7 @@ reference_start_weight(const reference_t *self, const params_t *params, tsk_id_t
 {
     const tsk_size_t N = self->num_nodes;
     const double n = reference_num_nodes(self, (tsk_size_t) start);
-    const double rho = params->recombination_rate[start];
+    const double rho = params->recombination_probability[start];
     double num_present = 0;
     tsk_size_t u;
 
@@ -914,7 +914,7 @@ reference_viterbi(const reference_t *self, const params_t *params, tsk_id_t star
     }
     for (j = start; j < end; j++) {
         n = reference_num_nodes(self, (tsk_size_t) j);
-        rho = params->recombination_rate[j];
+        rho = params->recombination_probability[j];
         present = self->present + (tsk_size_t) j * N;
         continuous = j == start ? present : self->continuous + (tsk_size_t) j * N;
         /* The best value of a switch into the site: from the best node of
@@ -935,8 +935,8 @@ reference_viterbi(const reference_t *self, const params_t *params, tsk_id_t star
                 x = continuous[u] ? x : 0;
                 x = TSK_MAX(x * (1 - rho + rho / n), switched);
             }
-            x *= reference_emission(
-                self->allele[(tsk_size_t) j * N + u], h[j], params->mismatch_rate[j]);
+            x *= reference_emission(self->allele[(tsk_size_t) j * N + u], h[j],
+                params->mismatch_probability[j]);
             v[u] = present[u] ? x : 0;
             max = TSK_MAX(max, v[u]);
         }
@@ -972,7 +972,7 @@ reference_path_log_likelihood(const reference_t *self, const params_t *params,
     for (j = start; j < end; j++) {
         k = (tsk_size_t) j * N + (tsk_size_t) path[j];
         n = reference_num_nodes(self, (tsk_size_t) j);
-        rho = params->recombination_rate[j];
+        rho = params->recombination_probability[j];
         CU_ASSERT_FATAL(self->present[k]);
         if (j == start) {
             p_t = reference_start_weight(self, params, start);
@@ -984,8 +984,9 @@ reference_path_log_likelihood(const reference_t *self, const params_t *params,
         } else {
             p_t = rho / n;
         }
-        log_likelihood += log(
-            p_t * reference_emission(self->allele[k], h[j], params->mismatch_rate[j]));
+        log_likelihood += log(p_t
+                              * reference_emission(self->allele[k], h[j],
+                                  params->mismatch_probability[j]));
     }
     return log_likelihood;
 }
@@ -1004,7 +1005,7 @@ reference_moved_log_likelihood(const reference_t *self, const params_t *params,
 {
     const tsk_size_t N = self->num_nodes;
     const double n = reference_num_nodes(self, (tsk_size_t) j);
-    const double rho = params->recombination_rate[j];
+    const double rho = params->recombination_probability[j];
     const tsk_id_t v = path[first];
     const tsk_id_t u = path[last - 1];
     tsk_id_t *moved = test_malloc(self->num_sites * sizeof(tsk_id_t));
@@ -1089,7 +1090,7 @@ reference_forward(const reference_t *self, const params_t *params,
     }
     for (j = 0; j < m; j++) {
         n = reference_num_nodes(self, j);
-        rho = params->recombination_rate[j];
+        rho = params->recombination_probability[j];
         total = 0;
         left = 0;
         for (u = 0; u < N; u++) {
@@ -1107,7 +1108,8 @@ reference_forward(const reference_t *self, const params_t *params,
             k = j * N + u;
             f[u] = self->continuous[k] ? f[u] : 0;
             f[u] = (f[u] * (1 - rho) + recombining)
-                   * reference_emission(self->allele[k], h[j], params->mismatch_rate[j]);
+                   * reference_emission(
+                       self->allele[k], h[j], params->mismatch_probability[j]);
             f[u] = self->present[k] ? f[u] : 0;
             sum += f[u];
         }
@@ -1139,7 +1141,7 @@ reference_backward(const reference_t *self, const params_t *params,
     }
     for (j = m; j-- > 0;) {
         if (j < m - 1) {
-            rho = params->recombination_rate[j + 1];
+            rho = params->recombination_probability[j + 1];
             n = reference_num_nodes(self, j + 1);
             for (u = 0; u < N; u++) {
                 if (!self->continuous[(j + 1) * N + u]) {
@@ -1156,7 +1158,7 @@ reference_backward(const reference_t *self, const params_t *params,
             B[k] = b[u];
             if (self->present[k]) {
                 b[u] *= reference_emission(
-                    self->allele[k], h[j], params->mismatch_rate[j]);
+                    self->allele[k], h[j], params->mismatch_probability[j]);
             } else {
                 b[u] = 0;
             }
@@ -1530,8 +1532,8 @@ check_allele_probabilities(fixture_t *self, const params_t *params,
     double total;
     tsk_size_t j, u, a;
 
-    ret = tsls_sweep_run(
-        &self->sweep, h, params->recombination_rate, params->mismatch_rate, A, norm, Q);
+    ret = tsls_sweep_run(&self->sweep, h, params->recombination_probability,
+        params->mismatch_probability, A, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     for (j = 0; j < m; j++) {
         CU_ASSERT(is_close(norm[j], c[j]));
@@ -3191,8 +3193,8 @@ test_sweep(void)
         sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT(sweep->haplotype == NULL);
-    CU_ASSERT(sweep->recombination_rate == NULL);
-    CU_ASSERT(sweep->mismatch_rate == NULL);
+    CU_ASSERT(sweep->recombination_probability == NULL);
+    CU_ASSERT(sweep->mismatch_probability == NULL);
     ret = tsls_sweep_alloc(&other, &fixture.index, fixture.model);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     ret = tsls_sweep_run(

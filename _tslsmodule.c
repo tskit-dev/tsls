@@ -414,16 +414,16 @@ DEFINE_ALGORITHM(Sweep, sweep, sweep_alloc, false)
  *===================================================================
  */
 
-/* Return a new reference to the specified rate as an array of doubles with a
- * value for each site, or NULL with an exception set. */
+/* Return a new reference to the specified probabilities as an array of
+ * doubles with a value for each site, or NULL with an exception set. */
 static PyArrayObject *
-parse_rate(PyObject *rate, const char *name, size_t num_sites)
+parse_probability(PyObject *probability, const char *name, size_t num_sites)
 {
     PyArrayObject *ret = NULL;
     PyArrayObject *array = NULL;
 
-    array
-        = (PyArrayObject *) PyArray_FROMANY(rate, NPY_FLOAT64, 1, 1, NPY_ARRAY_IN_ARRAY);
+    array = (PyArrayObject *) PyArray_FROMANY(
+        probability, NPY_FLOAT64, 1, 1, NPY_ARRAY_IN_ARRAY);
     if (array == NULL) {
         goto out;
     }
@@ -533,8 +533,8 @@ out:
     return ret;
 }
 
-/* The inputs of every run: the haplotype and the two rates, as arrays with
- * an entry for each site. */
+/* The inputs of every run: the haplotype and the recombination and mismatch
+ * probabilities, as arrays with an entry for each site. */
 typedef struct {
     PyArrayObject *haplotype;
     PyArrayObject *recombination;
@@ -563,11 +563,12 @@ run_inputs_parse(run_inputs_t *self, const tsls_index_t *index, PyObject *haplot
     if (self->haplotype == NULL) {
         goto out;
     }
-    self->recombination = parse_rate(recombination, "recombination", index->num_sites);
+    self->recombination
+        = parse_probability(recombination, "recombination", index->num_sites);
     if (self->recombination == NULL) {
         goto out;
     }
-    self->mismatch = parse_rate(mismatch, "mismatch", index->num_sites);
+    self->mismatch = parse_probability(mismatch, "mismatch", index->num_sites);
     if (self->mismatch == NULL) {
         goto out;
     }

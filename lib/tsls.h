@@ -239,7 +239,7 @@ typedef struct {
     double current;
 } tsls_likelihood_t;
 
-/* What a Viterbi run can be asked for, apart from the rates. */
+/* What a Viterbi run can be asked for, apart from the probabilities. */
 typedef struct {
     /* Give the nodes whose normalised values are below this the smallest
      * value, DBL_MIN. A node with a value below t has odds less than t of
@@ -274,10 +274,21 @@ typedef struct {
  *
  * The state is that of the tree at a site only during a run. Each run
  * starts by building the tree of its first site, and the tracebacks leave
- * the tree with other parents (see tsls_state_init_traceback_tree). */
+ * the tree with other parents (see tsls_state_init_traceback_tree).
+ *
+ * It also has what every algorithm is given: the likelihood model, and the
+ * probabilities of the run. The functions of the state use neither. */
 typedef struct {
     int flags;
     const tsls_index_t *index;
+    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
+    int model;
+    /* The probabilities of the current run at each site j, which are r_j
+     * and mu_j in docs/likelihood_model.md: of a recombination on entering
+     * the site, and of each allele other than the one copied. They are
+     * borrowed for the run, and NULL between runs. */
+    const double *recombination_probability;
+    const double *mismatch_probability;
     size_t num_nodes;
     /* The per-node state, including the tree's parent links. There is an
      * entry more than the number of nodes, for the virtual root that the
@@ -300,16 +311,10 @@ typedef struct {
 /* The Viterbi algorithm of the Li and Stephens HMM on a tree sequence. The
  * index is borrowed, and must not be changed or freed while this is in use.
  * It holds the working memory of a run, and can be run any number of times,
- * with any rates and options. It is for one thread at a time. */
+ * with any probabilities and options. It is for one thread at a time. */
 typedef struct {
     tsls_state_t state;
-    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
-    int model;
-    /* The inputs of the current run, which are not state: the rates at each
-     * site, which are borrowed, and a copy of the options. They are zeroed
-     * between runs. */
-    const double *recombination_rate;
-    const double *mismatch_rate;
+    /* A copy of the options of the current run, zeroed between runs */
     tsls_viterbi_options_t options;
     /* Viterbi works with costs, minus the logs of the odds (see
      * docs/likelihood_model.md): per site, the cost of switching relative
@@ -442,8 +447,6 @@ typedef struct {
  * a time. */
 typedef struct {
     tsls_state_t state;
-    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
-    int model;
     /* The number of nodes in the subtree below each node, including itself.
      * A count of nodes is 32 bits, as the id of a node is. */
     int32_t *num_below;
@@ -453,11 +456,10 @@ typedef struct {
 
 /* The backward algorithm: as tsls_forward_t, for the alleles after each
  * site. A backward run is given the normalisation factors of a forward
- * run, which has to be of the same haplotype and rates, with the same
- * model. */
+ * run, which has to be of the same haplotype and probabilities, with the
+ * same model. */
 typedef struct {
     tsls_state_t state;
-    int model;
     int32_t *num_below;
     int32_t *num_inheriting;
 } tsls_backward_t;
@@ -470,12 +472,7 @@ typedef struct {
  * run, and is for one thread at a time. */
 typedef struct {
     tsls_state_t state;
-    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
-    int model;
-    /* The inputs of the current run, which are borrowed and are NULL
-     * between runs, and the seed of its draws */
-    const double *recombination_rate;
-    const double *mismatch_rate;
+    /* The seed of the draws of the current run */
     uint64_t seed;
     /* The window of sites of the run, and the last site processed */
     tsk_id_t start_site;
@@ -545,8 +542,8 @@ typedef struct {
     /* The inputs of the current run, which are borrowed and are NULL
      * between runs */
     const tsls_allele_t *haplotype;
-    const double *recombination_rate;
-    const double *mismatch_rate;
+    const double *recombination_probability;
+    const double *mismatch_probability;
     /* The slot of each node, or -1 if it is not in the tree */
     int32_t *slot;
     /* The f of the nodes that the forward pass saw leave the tree, for
@@ -630,10 +627,12 @@ int tsls_index_free(tsls_index_t *self);
 
 /* Each of the algorithms below is initialised for an index, which must
  * outlive it, and a likelihood model (TSLS_MODEL_ALL_NODES etc.), and is
- * then run any number of times. The rates of a run are the recombination
- * and mismatch probabilities at each site, in arrays with an entry for
- * each site that are borrowed for the run. An object is for one thread at
- * a time, and objects in different threads can share an index. */
+ * then run any number of times. A run is given the probability of a
+ * recombination on entering each site, and of each allele other than the
+ * one copied at each site (r_j and mu_j in docs/likelihood_model.md), in
+ * arrays with an entry for each site that are borrowed for the run. An
+ * object is for one thread at a time, and objects in different threads can
+ * share an index. */
 
 int tsls_viterbi_alloc(
     tsls_viterbi_t *self, const tsls_index_t *index, int model, int flags);
@@ -649,7 +648,7 @@ int tsls_viterbi_set_sparse_min_sites(tsls_viterbi_t *self, int min_sites);
  * also stored in output, with the maximum likelihood (before
  * normalisation) as the normalisation factor. */
 int tsls_viterbi_run(tsls_viterbi_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
+    const double *recombination_probability, const double *mismatch_probability,
     const tsls_viterbi_options_t *options, tsk_id_t start, tsk_id_t end,
     tsls_allele_t *matched_haplotype, size_t *path_length, double *path_left,
     double *path_right, tsk_id_t *path_parent, double *path_left_min,
@@ -672,25 +671,25 @@ int tsls_sampler_free(tsls_sampler_t *self);
  * of the seed. The path's segments are listed from right to left, and
  * log_likelihood is set to the log of the likelihood of the haplotype. */
 int tsls_sampler_run(tsls_sampler_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate, uint64_t seed,
-    tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype, size_t *path_length,
-    double *path_left, double *path_right, tsk_id_t *path_parent,
+    const double *recombination_probability, const double *mismatch_probability,
+    uint64_t seed, tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype,
+    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
     double *log_likelihood);
 
 int tsls_forward_alloc(
     tsls_forward_t *self, const tsls_index_t *index, int model, int flags);
 int tsls_forward_free(tsls_forward_t *self);
 int tsls_forward_run(tsls_forward_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
+    const double *recombination_probability, const double *mismatch_probability,
     tsls_compressed_matrix_t *output);
 
 int tsls_backward_alloc(
     tsls_backward_t *self, const tsls_index_t *index, int model, int flags);
 int tsls_backward_free(tsls_backward_t *self);
 /* forward_normalisation_factor is the normalisation factors of the output
- * of tsls_forward_run for the same haplotype, rates and model. */
+ * of tsls_forward_run for the same haplotype, probabilities and model. */
 int tsls_backward_run(tsls_backward_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
+    const double *recombination_probability, const double *mismatch_probability,
     const double *forward_normalisation_factor, tsls_compressed_matrix_t *output);
 
 /* Initialise the sweep for the specified index, which must outlive it, and
@@ -701,11 +700,11 @@ int tsls_sweep_free(tsls_sweep_t *self);
 /* Set probabilities[j * num_alleles + a] to the probability that site j of
  * the haplotype was copied from a node with allele a, given the alleles of
  * the haplotype, and normalisation_factor[j] to the normalisation factor of
- * the forward algorithm at site j. The rates and normalisation_factor have
- * an entry for each site. num_alleles is at least the number of alleles of
- * every site. The memory of a run is kept for the runs after it. */
+ * the forward algorithm at site j. The probabilities and
+ * normalisation_factor have an entry for each site. num_alleles is at least the number
+ * of alleles of every site. The memory of a run is kept for the runs after it. */
 int tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
+    const double *recombination_probability, const double *mismatch_probability,
     tsk_size_t num_alleles, double *normalisation_factor, double *probabilities);
 
 #define tsls_safe_free(pointer)                                                         \

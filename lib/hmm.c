@@ -868,19 +868,19 @@ out:
     return ret;
 }
 
-/* Check that the rates are probabilities at the sites [start, end), and
- * that the emission probabilities are. */
+/* Check that the recombination and mismatch probabilities at the sites
+ * [start, end) are probabilities, and that the emission probabilities are. */
 static int WARN_UNUSED
-check_rates(const tsls_index_t *index, const double *recombination_rate,
-    const double *mismatch_rate, tsk_id_t start, tsk_id_t end)
+check_probabilities(const tsls_index_t *index, const double *recombination_probability,
+    const double *mismatch_probability, tsk_id_t start, tsk_id_t end)
 {
     int ret = 0;
     tsk_id_t j;
     double rho, mu;
 
     for (j = start; j < end; j++) {
-        rho = recombination_rate[j];
-        mu = mismatch_rate[j];
+        rho = recombination_probability[j];
+        mu = mismatch_probability[j];
         if (!(rho >= 0 && rho <= 1 && mu >= 0 && mu <= 1
                 && ((double) index->num_alleles[j] - 1) * mu <= 1)) {
             ret = TSLS_ERR_BAD_PARAM_VALUE;
@@ -996,12 +996,34 @@ tsls_state_print(const tsls_state_t *self, FILE *out)
 /* Allocate the state for the specified index, which is borrowed. The
  * memory must be zeroed, so that tsls_state_free can be called whether or
  * not this succeeds. */
+/* Borrow the probabilities of a run, from when it starts until it ends
+ * (see tsls_state_t). */
+static inline void
+tsls_state_set_probabilities(tsls_state_t *self, const double *recombination_probability,
+    const double *mismatch_probability)
+{
+    self->recombination_probability = recombination_probability;
+    self->mismatch_probability = mismatch_probability;
+}
+
+static inline void
+tsls_state_clear_probabilities(tsls_state_t *self)
+{
+    self->recombination_probability = NULL;
+    self->mismatch_probability = NULL;
+}
+
 static int WARN_UNUSED
-tsls_state_alloc(tsls_state_t *self, const tsls_index_t *index, int flags)
+tsls_state_alloc(tsls_state_t *self, const tsls_index_t *index, int model, int flags)
 {
     int ret = 0;
     const size_t N = index->num_nodes;
 
+    if (!tsls_model_is_valid(model)) {
+        ret = TSLS_ERR_BAD_PARAM_VALUE;
+        goto out;
+    }
+    self->model = model;
     self->flags = flags;
     self->index = index;
     self->num_nodes = N;
@@ -1793,7 +1815,7 @@ tsls_forward_process_site(tsls_forward_t *self, const tsk_id_t site,
     int ret = 0;
     const tsk_id_t *restrict L_nodes = self->state.likelihood_nodes;
     tsls_node_t *restrict tree = self->state.tree;
-    const double n = tsls_model_num_nodes(self->state.index, self->model, site);
+    const double n = tsls_model_num_nodes(self->state.index, self->state.model, site);
     const double num_alleles = (double) self->state.index->num_alleles[site];
     const tsls_allele_t ancestral_state = self->state.index->ancestral_state[site];
     tsk_id_t *restrict touched = self->state.likelihood_nodes_tmp;
@@ -1813,7 +1835,7 @@ tsls_forward_process_site(tsls_forward_t *self, const tsk_id_t site,
      * site, and in the conserving model the rest of the nodes that have
      * left the tree since */
     recombining = rho / n * total;
-    if (tsls_model_is_conserving(self->model)) {
+    if (tsls_model_is_conserving(self->state.model)) {
         recombining += (1 - rho) * *left_total / n;
     }
     *left_total = 0;
@@ -1852,9 +1874,11 @@ out:
  * one. */
 static int WARN_UNUSED
 tsls_forward_run_sites(tsls_forward_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
     tsls_compressed_matrix_t *output)
 {
+    const double *restrict recombination_probability
+        = self->state.recombination_probability;
+    const double *restrict mismatch_probability = self->state.mismatch_probability;
     int ret = 0;
     tsk_tree_position_t tp;
     const double *restrict position = self->state.index->sites_position;
@@ -1876,7 +1900,7 @@ tsls_forward_run_sites(tsls_forward_t *self, const tsls_allele_t *haplotype,
     if (ret != 0) {
         goto out;
     }
-    root.value = 1 / tsls_model_num_nodes(self->state.index, self->model, 0);
+    root.value = 1 / tsls_model_num_nodes(self->state.index, self->state.model, 0);
     root.ancestor = NULL_NODE;
     root.site = 0;
     root.current = root.value;
@@ -1903,8 +1927,8 @@ tsls_forward_run_sites(tsls_forward_t *self, const tsls_allele_t *haplotype,
             tsls_state_check(&self->state);
         }
         ret = tsls_forward_process_site(self, site, haplotype[site],
-            recombination_rate[site], mismatch_rate[site], &previous_total, &left_total,
-            output);
+            recombination_probability[site], mismatch_probability[site], &previous_total,
+            &left_total, output);
         if (ret != 0) {
             goto out;
         }
@@ -1920,12 +1944,7 @@ tsls_forward_alloc(tsls_forward_t *self, const tsls_index_t *index, int model, i
     int ret = 0;
 
     memset(self, 0, sizeof(*self));
-    if (!tsls_model_is_valid(model)) {
-        ret = TSLS_ERR_BAD_PARAM_VALUE;
-        goto out;
-    }
-    self->model = model;
-    ret = tsls_state_alloc(&self->state, index, flags);
+    ret = tsls_state_alloc(&self->state, index, model, flags);
     if (ret != 0) {
         goto out;
     }
@@ -1945,7 +1964,7 @@ tsls_forward_free(tsls_forward_t *self)
 
 int
 tsls_forward_run(tsls_forward_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
+    const double *recombination_probability, const double *mismatch_probability,
     tsls_compressed_matrix_t *output)
 {
     int ret = 0;
@@ -1955,8 +1974,10 @@ tsls_forward_run(tsls_forward_t *self, const tsls_allele_t *haplotype,
         goto out;
     }
     if (self->state.index->num_sites > 0) {
-        ret = tsls_forward_run_sites(
-            self, haplotype, recombination_rate, mismatch_rate, output);
+        tsls_state_set_probabilities(
+            &self->state, recombination_probability, mismatch_probability);
+        ret = tsls_forward_run_sites(self, haplotype, output);
+        tsls_state_clear_probabilities(&self->state);
     }
 out:
     return ret;
@@ -2029,9 +2050,9 @@ tsls_backward_process_site(tsls_backward_t *self, const tsk_id_t site,
     transition->pending = true;
     transition->total = tsls_state_total_likelihood(&self->state, self->num_inheriting);
     transition->rho = rho;
-    transition->n = tsls_model_num_nodes(self->state.index, self->model, site);
+    transition->n = tsls_model_num_nodes(self->state.index, self->state.model, site);
     transition->normalisation_factor = forward_normalisation_factor[site];
-    if (tsls_model_is_conserving(self->model)) {
+    if (tsls_model_is_conserving(self->state.model)) {
         /* A node that enters the tree before the next site to the left
          * can only recombine into this one. The transition takes x to
          * (1 - rho) x + rho total / n, which is total / n when x is. */
@@ -2046,9 +2067,11 @@ out:
  * one, from the last to the first. */
 static int WARN_UNUSED
 tsls_backward_run_sites(tsls_backward_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
     const double *forward_normalisation_factor, tsls_compressed_matrix_t *output)
 {
+    const double *restrict recombination_probability
+        = self->state.recombination_probability;
+    const double *restrict mismatch_probability = self->state.mismatch_probability;
     int ret = 0;
     tsk_tree_position_t tp;
     backward_transition_t transition;
@@ -2096,8 +2119,8 @@ tsls_backward_run_sites(tsls_backward_t *self, const tsls_allele_t *haplotype,
             tsls_state_check(&self->state);
         }
         ret = tsls_backward_process_site(self, site, haplotype[site],
-            recombination_rate[site], mismatch_rate[site], forward_normalisation_factor,
-            &transition, output);
+            recombination_probability[site], mismatch_probability[site],
+            forward_normalisation_factor, &transition, output);
         if (ret != 0) {
             goto out;
         }
@@ -2114,12 +2137,7 @@ tsls_backward_alloc(
     int ret = 0;
 
     memset(self, 0, sizeof(*self));
-    if (!tsls_model_is_valid(model)) {
-        ret = TSLS_ERR_BAD_PARAM_VALUE;
-        goto out;
-    }
-    self->model = model;
-    ret = tsls_state_alloc(&self->state, index, flags);
+    ret = tsls_state_alloc(&self->state, index, model, flags);
     if (ret != 0) {
         goto out;
     }
@@ -2139,7 +2157,7 @@ tsls_backward_free(tsls_backward_t *self)
 
 int
 tsls_backward_run(tsls_backward_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
+    const double *recombination_probability, const double *mismatch_probability,
     const double *forward_normalisation_factor, tsls_compressed_matrix_t *output)
 {
     int ret = 0;
@@ -2156,8 +2174,11 @@ tsls_backward_run(tsls_backward_t *self, const tsls_allele_t *haplotype,
         }
     }
     if (self->state.index->num_sites > 0) {
-        ret = tsls_backward_run_sites(self, haplotype, recombination_rate, mismatch_rate,
-            forward_normalisation_factor, output);
+        tsls_state_set_probabilities(
+            &self->state, recombination_probability, mismatch_probability);
+        ret = tsls_backward_run_sites(
+            self, haplotype, forward_normalisation_factor, output);
+        tsls_state_clear_probabilities(&self->state);
     }
 out:
     return ret;
@@ -2288,9 +2309,9 @@ tsls_sampler_process_site(tsls_sampler_t *self, tsk_id_t site, tsls_allele_t sta
     tsls_likelihood_t *L = self->state.likelihood;
     tsk_id_t *touched = self->state.likelihood_nodes_tmp;
     int num_touched = 0;
-    double rho = self->recombination_rate[site];
-    double mu = self->mismatch_rate[site];
-    double n = tsls_model_num_nodes(index, self->model, site);
+    double rho = self->state.recombination_probability[site];
+    double mu = self->state.mismatch_probability[site];
+    double n = tsls_model_num_nodes(index, self->state.model, site);
     double stay_cost = neg_log1p(-rho), rho_cost = neg_log(rho);
     double match_cost = neg_log1p(-((double) index->num_alleles[site] - 1) * mu);
     double mismatch_cost = neg_log(mu);
@@ -2305,7 +2326,7 @@ tsls_sampler_process_site(tsls_sampler_t *self, tsk_id_t site, tsls_allele_t sta
                          ? tsls_sampler_total_cost(self)
                          : 0;
     double leaving
-        = self->left_cost + (tsls_model_is_conserving(self->model) ? 0 : rho_cost);
+        = self->left_cost + (tsls_model_is_conserving(self->state.model) ? 0 : rho_cost);
     double source_cost = tsls_sum_cost(staying + rho_cost, leaving);
     double recomb_cost = source_cost + log(n);
     if (site > self->start_site && isfinite(source_cost)) {
@@ -2379,7 +2400,7 @@ tsls_sampler_run_sites(
     self->start_site = start;
     self->end_site = end;
     /* The uniform distribution over the nodes */
-    root.value = log(tsls_model_num_nodes(self->state.index, self->model, start));
+    root.value = log(tsls_model_num_nodes(self->state.index, self->state.model, start));
     root.ancestor = NULL_NODE;
     root.site = self->last_site;
     root.current = root.value;
@@ -2482,12 +2503,7 @@ tsls_sampler_alloc(tsls_sampler_t *self, const tsls_index_t *index, int model, i
     const size_t N = index->num_nodes;
 
     memset(self, 0, sizeof(*self));
-    if (!tsls_model_is_valid(model)) {
-        ret = TSLS_ERR_BAD_PARAM_VALUE;
-        goto out;
-    }
-    self->model = model;
-    ret = tsls_state_alloc(&self->state, index, flags);
+    ret = tsls_state_alloc(&self->state, index, model, flags);
     if (ret != 0) {
         goto out;
     }
@@ -2526,9 +2542,10 @@ tsls_sampler_free(tsls_sampler_t *self)
 
 int
 tsls_sampler_run(tsls_sampler_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate, uint64_t seed,
-    tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype, size_t *path_length,
-    double *path_left, double *path_right, tsk_id_t *path_parent, double *log_likelihood)
+    const double *recombination_probability, const double *mismatch_probability,
+    uint64_t seed, tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype,
+    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
+    double *log_likelihood)
 {
     int ret = 0;
 
@@ -2536,12 +2553,13 @@ tsls_sampler_run(tsls_sampler_t *self, const tsls_allele_t *haplotype,
         ret = TSLS_ERR_BAD_SITE_RANGE;
         goto out;
     }
-    ret = check_rates(self->state.index, recombination_rate, mismatch_rate, start, end);
+    ret = check_probabilities(
+        self->state.index, recombination_probability, mismatch_probability, start, end);
     if (ret != 0) {
         goto out;
     }
-    self->recombination_rate = recombination_rate;
-    self->mismatch_rate = mismatch_rate;
+    tsls_state_set_probabilities(
+        &self->state, recombination_probability, mismatch_probability);
     self->seed = seed;
     self->log_likelihood = 0;
     ret = tsls_sampler_run_sites(self, start, end, haplotype);
@@ -2551,8 +2569,7 @@ tsls_sampler_run(tsls_sampler_t *self, const tsls_allele_t *haplotype,
         *log_likelihood = self->log_likelihood;
     }
 out:
-    self->recombination_rate = NULL;
-    self->mismatch_rate = NULL;
+    tsls_state_clear_probabilities(&self->state);
     return ret;
 }
 
@@ -2632,9 +2649,9 @@ tsls_viterbi_print_state(tsls_viterbi_t *self, FILE *out)
     return 0;
 }
 
-/* Compute the per-site Viterbi costs from the rates (see tsls_viterbi_t) for
- * the sites [start, end): only for the window, as short windows (tsinfer's
- * early ancestors) are matched against long sequences. */
+/* Compute the per-site Viterbi costs from the probabilities of the run (see
+ * tsls_viterbi_t) for the sites [start, end): only for the window, as short windows
+ * (tsinfer's early ancestors) are matched against long sequences. */
 static void
 tsls_viterbi_compute_costs(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end)
 {
@@ -2648,16 +2665,16 @@ tsls_viterbi_compute_costs(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end)
          * recombining part of all of them is shared out again. This is the
          * same for every node, so it only scales the likelihood of the
          * path. */
-        n = tsls_model_num_nodes(self->state.index, self->model, start);
-        r = self->recombination_rate[start];
+        n = tsls_model_num_nodes(self->state.index, self->state.model, start);
+        r = self->state.recombination_probability[start];
         self->start_cost = neg_log(
             (1 - r + r * (double) self->state.index->num_tree_nodes[start] / n) / n);
     }
 
     for (j = start; j < end; j++) {
-        n = tsls_model_num_nodes(self->state.index, self->model, j);
-        r = self->recombination_rate[j];
-        mu = self->mismatch_rate[j];
+        n = tsls_model_num_nodes(self->state.index, self->state.model, j);
+        r = self->state.recombination_probability[j];
+        mu = self->state.mismatch_probability[j];
         num_alleles = (double) self->state.index->num_alleles[j];
         /* Staying has probability s = 1 - r + r / n, a switch r / n and a
          * forced switch 1 / n. Relative to staying, the costs of the two
@@ -2709,13 +2726,8 @@ tsls_viterbi_alloc(tsls_viterbi_t *self, const tsls_index_t *index, int model, i
     const size_t N = index->num_nodes;
 
     memset(self, 0, sizeof(*self));
-    if (!tsls_model_is_valid(model)) {
-        ret = TSLS_ERR_BAD_PARAM_VALUE;
-        goto out;
-    }
-    self->model = model;
     self->sparse_min_sites = TSLS_DEFAULT_SPARSE_MIN_SITES;
-    ret = tsls_state_alloc(&self->state, index, flags);
+    ret = tsls_state_alloc(&self->state, index, model, flags);
     if (ret != 0) {
         goto out;
     }
@@ -3189,9 +3201,10 @@ tsls_viterbi_process_site_dense(tsls_viterbi_t *self, const tsk_id_t site,
     tsls_state_unset_allelic_state(&self->state, site);
 
     if (best == INFINITY) {
-        if (self->mismatch_rate[site] <= 0 || self->mismatch_rate[site] >= 1) {
+        if (self->state.mismatch_probability[site] <= 0
+            || self->state.mismatch_probability[site] >= 1) {
             ret = TSLS_ERR_MATCH_IMPOSSIBLE_EXTREME_MUTATION_PROBA;
-        } else if (self->recombination_rate[site] == 0) {
+        } else if (self->state.recombination_probability[site] == 0) {
             ret = TSLS_ERR_MATCH_IMPOSSIBLE_ZERO_RECOMB_PRECISION;
         } else {
             ret = TSLS_ERR_MATCH_IMPOSSIBLE;
@@ -3896,7 +3909,7 @@ tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     const bool skip_dead = output == NULL;
     /* In the conserving model, we keep the best of the nodes that leave
      * the tree before a site */
-    const bool track_left = tsls_model_is_conserving(self->model);
+    const bool track_left = tsls_model_is_conserving(self->state.model);
     /* The values of the roots of the first tree, and of a node that enters
      * the tree: one that can only be reached by a recombination */
     tsls_likelihood_t root, entering;
@@ -4121,7 +4134,7 @@ tsls_viterbi_traceback_draw_node(tsls_viterbi_t *self, tsk_tree_position_t *tp,
     const bool at_end = *stay == NULL_NODE;
     const bool crossing
         = !at_end && self->state.index->sites_position[site] < tp->interval.left;
-    const bool check_forced = crossing && tsls_model_is_conserving(self->model);
+    const bool check_forced = crossing && tsls_model_is_conserving(self->state.model);
     const tsk_id_t gap_site = check_forced ? site + 1 : 0;
     /* The sites of the gaps are kept in prev_touched, which the forward
      * pass has finished with */
@@ -4209,7 +4222,7 @@ tsls_viterbi_traceback_right_bound(tsls_viterbi_t *self, tsk_tree_position_t *tp
     tsls_node_t *restrict tree = self->state.tree;
     const double *restrict sites_position = self->state.index->sites_position;
     const double *restrict switch_cost = self->switch_cost;
-    const bool conserving = tsls_model_is_conserving(self->model);
+    const bool conserving = tsls_model_is_conserving(self->state.model);
     const tsk_id_t virtual_root = (tsk_id_t) self->state.num_nodes;
     tsls_children_t *children = tsls_viterbi_traceback_children(self);
     tsk_id_t bound = site;
@@ -4325,7 +4338,7 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     const double *restrict sites_position = self->state.index->sites_position;
     const double *restrict switch_cost = self->switch_cost;
     const double *restrict forced_cost = self->forced_cost;
-    const bool conserving = tsls_model_is_conserving(self->model);
+    const bool conserving = tsls_model_is_conserving(self->state.model);
     tsls_children_t *children = tsls_viterbi_traceback_children(self);
     /* Every root of the traceback tree has the virtual root as its parent,
      * whose allelic state is the site's ancestral state, so the walk to find
@@ -4543,7 +4556,7 @@ out:
  * factor. */
 int
 tsls_viterbi_run(tsls_viterbi_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
+    const double *recombination_probability, const double *mismatch_probability,
     const tsls_viterbi_options_t *options, tsk_id_t start, tsk_id_t end,
     tsls_allele_t *matched_haplotype, size_t *path_length, double *path_left,
     double *path_right, tsk_id_t *path_parent, double *path_left_min,
@@ -4559,9 +4572,8 @@ tsls_viterbi_run(tsls_viterbi_t *self, const tsls_allele_t *haplotype,
         }
         self->options = *options;
     }
-    /* The rates are borrowed for the run */
-    self->recombination_rate = recombination_rate;
-    self->mismatch_rate = mismatch_rate;
+    tsls_state_set_probabilities(
+        &self->state, recombination_probability, mismatch_probability);
     if (start < 0 || end > (tsk_id_t) self->state.index->num_sites || start >= end) {
         ret = TSLS_ERR_BAD_SITE_RANGE;
         goto out;
@@ -4591,8 +4603,7 @@ out:
         memset(self->max_likelihood_node + start, 0xff,
             (size_t) (end - start) * sizeof(*self->max_likelihood_node));
     }
-    self->recombination_rate = NULL;
-    self->mismatch_rate = NULL;
+    tsls_state_clear_probabilities(&self->state);
     memset(&self->options, 0, sizeof(self->options));
     return ret;
 }
@@ -5128,8 +5139,8 @@ tsls_sweep_forward(tsls_sweep_t *self, double *nf)
     int ret = 0;
     const tsls_index_t *index = self->index;
     const double *restrict position = index->sites_position;
-    const double *restrict rho = self->recombination_rate;
-    const double *restrict mu = self->mismatch_rate;
+    const double *restrict rho = self->recombination_probability;
+    const double *restrict mu = self->mismatch_probability;
     const tsls_allele_t *restrict h = self->haplotype;
     const tsk_id_t num_sites = (tsk_id_t) index->num_sites;
     tsls_slot_value_t *restrict value = self->value;
@@ -5430,8 +5441,8 @@ tsls_sweep_backward(tsls_sweep_t *self, const double *nf, size_t num_columns, do
     int ret = 0;
     const tsls_index_t *index = self->index;
     const double *restrict position = index->sites_position;
-    const double *restrict rho = self->recombination_rate;
-    const double *restrict mu = self->mismatch_rate;
+    const double *restrict rho = self->recombination_probability;
+    const double *restrict mu = self->mismatch_probability;
     const tsls_allele_t *restrict h = self->haplotype;
     const tsk_id_t num_sites = (tsk_id_t) index->num_sites;
     tsls_slot_tree_t *restrict tree = self->tree;
@@ -5628,7 +5639,7 @@ out:
  * run needs is kept for the runs after it. */
 int
 tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
-    const double *recombination_rate, const double *mismatch_rate,
+    const double *recombination_probability, const double *mismatch_probability,
     tsk_size_t num_alleles, double *normalisation_factor, double *probabilities)
 {
     int ret = 0;
@@ -5650,8 +5661,8 @@ tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
             index->num_sites * (size_t) num_alleles * sizeof(*probabilities));
         /* The inputs of the run, which are borrowed */
         self->haplotype = haplotype;
-        self->recombination_rate = recombination_rate;
-        self->mismatch_rate = mismatch_rate;
+        self->recombination_probability = recombination_probability;
+        self->mismatch_probability = mismatch_probability;
         self->snap_size = 0;
         self->num_left = 0;
         memset(self->is_break, 0, index->num_sites * sizeof(*self->is_break));
@@ -5664,7 +5675,7 @@ tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
     }
 out:
     self->haplotype = NULL;
-    self->recombination_rate = NULL;
-    self->mismatch_rate = NULL;
+    self->recombination_probability = NULL;
+    self->mismatch_probability = NULL;
     return ret;
 }
