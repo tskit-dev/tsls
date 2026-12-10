@@ -73,10 +73,13 @@
  * check_recombination_required argument. */
 #if defined(__GNUC__)
 #define ALWAYS_INLINE inline __attribute__((always_inline))
+#define NOINLINE      __attribute__((noinline))
 #elif defined(_MSC_VER)
 #define ALWAYS_INLINE __forceinline
+#define NOINLINE      __declspec(noinline)
 #else
 #define ALWAYS_INLINE inline
+#define NOINLINE
 #endif
 
 /* The number of trailing zero bits of x, which must be nonzero */
@@ -1557,11 +1560,41 @@ tsls_hmm_update_tree(tsls_hmm_t *self, const tsk_tree_position_t *tp,
 
 static void tsls_hmm_clear_numbering(tsls_hmm_t *self);
 
+/* Make every node a root with no cached walk. In Viterbi, every value is as
+ * of the specified site, the one before the first of the run. The values
+ * themselves are set once the tree is built. */
+static void
+tsls_hmm_reset_nodes(tsls_node_t *restrict tree, tsls_likelihood_t *restrict L,
+    const size_t num_nodes, const int32_t site)
+{
+    /* The whole record is written, which is one store. The ancestor of
+     * the cached walk is never read while the stamp is 0. */
+    const tsls_node_t root = {
+        .parent = NULL_NODE,
+        .allelic_state = ROOT_ALLELE,
+        .recombination_required = -1,
+        .unused = 0,
+        .traceback_flag = -1,
+        .cache_stamp = 0,
+        .listed_ancestor = NULL_NODE,
+    };
+    size_t k;
+
+    for (k = 0; k < num_nodes; k++) {
+        tree[k] = root;
+        L[k].site = site;
+    }
+}
+
 /* Reset the HMM and build the tree containing the specified position,
  * giving each root the specified value. The tree position must be null.
  * If num_below is not NULL it is set to the number of nodes below each
- * node. */
-static int WARN_UNUSED
+ * node.
+ *
+ * This runs once in a run, and its loops over the nodes and the edges are
+ * compiled worse inside the loop over the sites (3% more instructions in a
+ * tsinfer ancestor match), so it is kept out of its callers. */
+static NOINLINE int WARN_UNUSED
 tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
     const tsls_likelihood_t *root, int64_t *num_below)
 {
@@ -1576,18 +1609,11 @@ tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
         memset(self->touched, 0xff, N * sizeof(*self->touched));
     }
     memset(self->num_children, 0, N * sizeof(*self->num_children));
-    for (k = 0; k < N; k++) {
-        /* Every node starts as a root. The likelihoods are set below. */
-        self->tree[k].cache_stamp = 0;
-        self->tree[k].parent = NULL_NODE;
-        self->tree[k].allelic_state = ROOT_ALLELE;
-        self->tree[k].recombination_required = -1;
-        self->tree[k].traceback_flag = -1;
-        if (num_below != NULL) {
+    tsls_hmm_reset_nodes(self->tree, self->likelihood, N, root->site);
+    if (num_below != NULL) {
+        for (k = 0; k < N; k++) {
             num_below[k] = 1;
         }
-        /* In Viterbi, every value is as of the site before the first */
-        self->likelihood[k].site = root->site;
     }
     /* Every node's stamp is now stale, whatever the HMM's stamp is */
     tsls_hmm_clear_numbering(self);
@@ -1598,7 +1624,8 @@ tsls_hmm_init_sweep(tsls_hmm_t *self, tsk_tree_position_t *tp, double position,
     }
     in = tsls_index_get_edges(self->index, tp->in.order);
     for (j = tp->in.start; j != tp->in.stop; j += tp->direction) {
-        if (seek_edge_covers(tp, &in[j], position)) {
+        /* Most of the edges passed in a long seek have ended already */
+        if (unlikely(seek_edge_covers(tp, &in[j], position))) {
             tsls_hmm_insert_edge(self, in[j].parent, in[j].child, NULL, NULL, num_below);
         }
     }
