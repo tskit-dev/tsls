@@ -43,7 +43,7 @@
 #define TSLS_MODEL_TREE_NODES 1
 #define TSLS_MODEL_CONSERVING 2
 
-/* The default for tsls_hmm_set_sparse_min_sites */
+/* The default for tsls_viterbi_set_sparse_min_sites */
 #define TSLS_DEFAULT_SPARSE_MIN_SITES 16
 
 typedef int8_t tsls_allele_t;
@@ -89,7 +89,7 @@ typedef struct {
  * after the previous site of the nodes changed by the tree transitions
  * before this site, and the rest the state after the transitions of the
  * nodes changed by the site's update, each node at most once in each part.
- * See tsls_hmm_run_traceback. */
+ * See tsls_viterbi_run_traceback. */
 typedef struct {
     int32_t num_transition;
     int32_t size;
@@ -203,9 +203,8 @@ typedef struct {
      * ancestor with a likelihood, and every node between them on the path
      * has the current stamp too, so that listing one of them clears the
      * caches (see tsls_state_mark_listed). Stale stamps are smaller than the
-     * HMM's,
-     * so a walk stops at the first node with cache_stamp >= the HMM's, and
-     * incrementing the HMM's stamp clears every cache. */
+     * state's, so a walk stops at the first node with cache_stamp >= the
+     * state's, and incrementing the state's stamp clears every cache. */
     uint32_t cache_stamp;
     tsk_id_t listed_ancestor;
 } tsls_node_t;
@@ -229,35 +228,31 @@ typedef struct {
     double value;
     /* For a node with a likelihood, in Viterbi, its nearest proper ancestor
      * with a likelihood (NULL_NODE for a root), set at the start of each
-     * site (see tsls_hmm_set_listed_ancestors) */
+     * site (see tsls_viterbi_set_listed_ancestors) */
     tsk_id_t ancestor;
     /* In Viterbi, value is the cost the node last changed to, at site:
      * its cost now is that, lowered by any smaller ceiling since (see
-     * tsls_hmm_t), which is cached in current. In posterior sampling,
+     * tsls_viterbi_t), which is cached in current. In posterior sampling,
      * value is a negative log forward weight and site is the last sampled
      * recombination on the prefix ending at this node. */
     int32_t site;
     double current;
 } tsls_likelihood_t;
 
-/* The parameters of a run of the HMM. The rates are arrays with a value for
- * each site, borrowed for the run. */
+/* What a Viterbi run can be asked for, apart from the rates. */
 typedef struct {
-    /* The recombination and mismatch probabilities at each site */
-    const double *recombination_rate;
-    const double *mismatch_rate;
-    /* In Viterbi, give the nodes whose normalised values are below this the
-     * smallest value, DBL_MIN. A node with a value below t has odds less
-     * than t of being on an optimal path rather than the best node at the
-     * site, so any path whose odds relative to the best path are at least t
-     * is kept (see docs/likelihood_model.md). 0 turns it off. */
+    /* Give the nodes whose normalised values are below this the smallest
+     * value, DBL_MIN. A node with a value below t has odds less than t of
+     * being on an optimal path rather than the best node at the site, so any
+     * path whose odds relative to the best path are at least t is kept (see
+     * docs/likelihood_model.md). 0 turns it off. */
     double prune_threshold;
-    /* Seeded Viterbi draws uniformly among endpoint or predecessor nodes
-     * tied for the best computed log cost at each traceback decision.
-     * Posterior draws always use seed. Viterbi uses it only if sample_ties is true. */
-    uint64_t seed;
+    /* Draw uniformly, with the seed, among the endpoint or predecessor
+     * nodes tied for the best computed log cost at each decision of the
+     * traceback. */
     bool sample_ties;
-} tsls_hmm_params_t;
+    uint64_t seed;
+} tsls_viterbi_options_t;
 
 /* A sampled copying node and the site of the last recombination on its
  * prefix path, or start - 1 if that path has no recombination. */
@@ -302,17 +297,20 @@ typedef struct {
     tsk_id_t *likelihood_nodes_tmp;
 } tsls_state_t;
 
-/* The Li and Stephens HMM on a tree sequence. The index is borrowed, and
- * must not be changed or freed while the HMM is in use. It holds the working
- * memory of a run, and can be run any number of times, with any parameters. */
+/* The Viterbi algorithm of the Li and Stephens HMM on a tree sequence. The
+ * index is borrowed, and must not be changed or freed while this is in use.
+ * It holds the working memory of a run, and can be run any number of times,
+ * with any rates and options. It is for one thread at a time. */
 typedef struct {
     tsls_state_t state;
     /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
     int model;
-    /* The parameters of the current run, which are input and not state: a
-     * copy of the struct given to the run, so the rates are borrowed. It is
-     * zeroed between runs. */
-    tsls_hmm_params_t params;
+    /* The inputs of the current run, which are not state: the rates at each
+     * site, which are borrowed, and a copy of the options. They are zeroed
+     * between runs. */
+    const double *recombination_rate;
+    const double *mismatch_rate;
+    tsls_viterbi_options_t options;
     /* Viterbi works with costs, minus the logs of the odds (see
      * docs/likelihood_model.md): per site, the cost of switching relative
      * to staying, and the costs of the two emissions, less the smaller of
@@ -331,17 +329,6 @@ typedef struct {
     double *emission_base;
     double *stay_cost;
     double start_cost;
-    /* One predecessor per site in the window during a posterior draw.
-     * All destinations have the same conditional predecessor distribution
-     * on recombination. sample_left is drawn from the departing nodes. */
-    tsls_sample_link_t *sample_predecessor;
-    tsls_sample_link_t sample_end, sample_left;
-    double sample_log_likelihood;
-    /* The number of nodes in the subtree below each node, including itself.
-     * Only maintained for the forward and backward algorithms. */
-    int64_t *num_below;
-    /* The number of nodes in the tree that inherit each likelihood value. */
-    int64_t *num_inheriting;
     /* At each site, record a node with the maximum likelihood. */
     tsk_id_t *max_likelihood_node;
     tsls_traceback_delta_t *traceback;
@@ -352,7 +339,7 @@ typedef struct {
      * into the site (best_cost + switch_cost), and ceiling_pse the last
      * earlier site with a strictly smaller ceiling (-1 if none); a stack of
      * the strictly increasing ceilings back from the last site gives
-     * these (see tsls_hmm_push_ceiling). */
+     * these (see tsls_viterbi_push_ceiling). */
     double best_cost;
     tsk_id_t last_site;
     /* The window of sites being processed: its first site, and the site
@@ -361,7 +348,7 @@ typedef struct {
     tsk_id_t end_site;
     /* At the current site, the next site's ceiling if nodes that cost at
      * least that are treated as equivalent (see
-     * tsls_hmm_equivalent_costs), and infinity otherwise */
+     * tsls_viterbi_equivalent_costs), and infinity otherwise */
     double dead_cost;
     /* The cost above the best at which a node is pruned (infinite if the
      * prune threshold is 0), and the most that a node can cost above the
@@ -384,11 +371,12 @@ typedef struct {
     int ceiling_stack_size;
     /* The changes at the current site, for its traceback delta */
     tsls_recorder_t recorder;
-    /* The child lists, for sampling a path and for a seeded traceback: a
-     * view of first_child, subtree_end and preorder_node */
+    /* The child lists of the traceback's tree, for a seeded traceback: a
+     * view of first_child, subtree_end and preorder_node, which the
+     * numbering has finished with by then */
     tsls_children_t children;
-    /* Sparse Viterbi sites (see tsls_hmm_number_tree and
-     * tsls_hmm_process_site_viterbi_sparse). A tree is numbered if it has at
+    /* Sparse Viterbi sites (see tsls_viterbi_number_tree and
+     * tsls_viterbi_process_site_sparse). A tree is numbered if it has at
      * least sparse_min_sites sites left. Then preorder[u] is the position of
      * u in a preorder traversal of the part of the tree that the sites need
      * (-1 for other nodes), the numbered nodes in u's subtree are the range
@@ -446,7 +434,70 @@ typedef struct {
     double *values_tmp;
     size_t traceback_block_size;
     size_t traceback_realloc_size;
-} tsls_hmm_t;
+} tsls_viterbi_t;
+
+/* The forward algorithm, which gives the likelihood of each node at each
+ * site given the alleles of a haplotype up to the site. The index is
+ * borrowed. It holds the working memory of a run, and is for one thread at
+ * a time. */
+typedef struct {
+    tsls_state_t state;
+    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
+    int model;
+    /* The number of nodes in the subtree below each node, including itself */
+    int64_t *num_below;
+    /* The number of nodes in the tree that inherit each likelihood value */
+    int64_t *num_inheriting;
+} tsls_forward_t;
+
+/* The backward algorithm: as tsls_forward_t, for the alleles after each
+ * site. A backward run is given the normalisation factors of a forward
+ * run, which has to be of the same haplotype and rates, with the same
+ * model. */
+typedef struct {
+    tsls_state_t state;
+    int model;
+    int64_t *num_below;
+    int64_t *num_inheriting;
+} tsls_backward_t;
+
+/* Samples a copying path from its posterior distribution given a
+ * haplotype: a forward pass that draws, at each site, the node that a
+ * path switches from if it switches into the site, and a traceback that
+ * follows the draws. The values of the nodes are minus the logs of the
+ * forward weights. The index is borrowed. It holds the working memory of a
+ * run, and is for one thread at a time. */
+typedef struct {
+    tsls_state_t state;
+    /* The likelihood model (TSLS_MODEL_ALL_NODES etc.) */
+    int model;
+    /* The inputs of the current run, which are borrowed and are NULL
+     * between runs, and the seed of its draws */
+    const double *recombination_rate;
+    const double *mismatch_rate;
+    uint64_t seed;
+    /* The window of sites of the run, and the last site processed */
+    tsk_id_t start_site;
+    tsk_id_t end_site;
+    tsk_id_t last_site;
+    int64_t *num_below;
+    int64_t *num_inheriting;
+    /* A node is drawn among those that inherit a value by going down the
+     * tree from the node that has it. stamp_site[u] is the site at which
+     * num_inheriting[u] was last set for a node u with no value of its
+     * own: at other sites the whole of its subtree inherits. */
+    tsls_children_t children;
+    tsk_id_t *stamp_site;
+    /* One predecessor per site in the window: all destinations have the
+     * same conditional predecessor distribution on recombination. end is
+     * the node drawn at the last site, and left is drawn from the nodes
+     * that have left the tree since the last site, whose total weight is
+     * minus the log of left_cost. */
+    tsls_sample_link_t *predecessor;
+    tsls_sample_link_t end, left;
+    double left_cost;
+    double log_likelihood;
+} tsls_sampler_t;
 
 /* A node has a slot of a tsls_sweep_t while it is in the tree. This is
  * what a walk to the root reads for the node in a slot. */
@@ -576,31 +627,70 @@ int tsls_index_init(tsls_index_t *self, const tsk_treeseq_t *tree_sequence,
     const char **alleles, const tsk_size_t *num_site_alleles);
 int tsls_index_free(tsls_index_t *self);
 
-/* Initialise the HMM for the specified index, which must outlive it, and
- * likelihood model (TSLS_MODEL_ALL_NODES etc.). */
-int tsls_hmm_alloc(tsls_hmm_t *self, const tsls_index_t *index, int model, int flags);
-int tsls_hmm_set_sparse_min_sites(tsls_hmm_t *self, int min_sites);
-int tsls_hmm_free(tsls_hmm_t *self);
-double tsls_hmm_get_mean_num_values(const tsls_hmm_t *self);
-double tsls_hmm_get_mean_num_updated(const tsls_hmm_t *self);
-int tsls_hmm_viterbi(tsls_hmm_t *self, const tsls_hmm_params_t *params, tsk_id_t start,
-    tsk_id_t end, const tsls_allele_t *haplotype, tsls_allele_t *matched_haplotype,
-    size_t *path_length, double *path_left, double *path_right, tsk_id_t *path_parent,
-    double *path_left_min, double *path_left_max, tsls_compressed_matrix_t *output);
-int tsls_hmm_sample_path(tsls_hmm_t *self, const tsls_hmm_params_t *params,
-    tsk_id_t start, tsk_id_t end, const tsls_allele_t *haplotype,
+/* Each of the algorithms below is initialised for an index, which must
+ * outlive it, and a likelihood model (TSLS_MODEL_ALL_NODES etc.), and is
+ * then run any number of times. The rates of a run are the recombination
+ * and mismatch probabilities at each site, in arrays with an entry for
+ * each site that are borrowed for the run. An object is for one thread at
+ * a time, and objects in different threads can share an index. */
+
+int tsls_viterbi_alloc(
+    tsls_viterbi_t *self, const tsls_index_t *index, int model, int flags);
+int tsls_viterbi_free(tsls_viterbi_t *self);
+int tsls_viterbi_set_sparse_min_sites(tsls_viterbi_t *self, int min_sites);
+/* Find a most likely copying path for the haplotype over the sites
+ * [start, end). The path's segments are listed from right to left.
+ * path_left_min and path_left_max give, for each segment, the first and
+ * last positions that its left end can move to without changing the
+ * likelihood of the path. If options is NULL, nothing is pruned and ties
+ * are not sampled. If output is not NULL, the normalised values and
+ * recombination_required flags stored in the traceback at each site are
+ * also stored in output, with the maximum likelihood (before
+ * normalisation) as the normalisation factor. */
+int tsls_viterbi_run(tsls_viterbi_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_rate, const double *mismatch_rate,
+    const tsls_viterbi_options_t *options, tsk_id_t start, tsk_id_t end,
     tsls_allele_t *matched_haplotype, size_t *path_length, double *path_left,
-    double *path_right, tsk_id_t *path_parent, double *log_likelihood);
-int tsls_hmm_forward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
-    const tsls_allele_t *haplotype, tsls_compressed_matrix_t *output);
-int tsls_hmm_backward(tsls_hmm_t *self, const tsls_hmm_params_t *params,
-    const tsls_allele_t *haplotype, const double *forward_normalisation_factor,
+    double *path_right, tsk_id_t *path_parent, double *path_left_min,
+    double *path_left_max, tsls_compressed_matrix_t *output);
+/* Statistics of the last run, and the memory of the traceback, which is
+ * kept from run to run */
+double tsls_viterbi_get_mean_num_values(const tsls_viterbi_t *self);
+double tsls_viterbi_get_mean_num_updated(const tsls_viterbi_t *self);
+double tsls_viterbi_get_mean_traceback_size(tsls_viterbi_t *self);
+double tsls_viterbi_get_mean_delta_size(const tsls_viterbi_t *self);
+size_t tsls_viterbi_get_total_memory(tsls_viterbi_t *self);
+int tsls_viterbi_release_memory(tsls_viterbi_t *self);
+int tsls_viterbi_print_state(tsls_viterbi_t *self, FILE *out);
+
+int tsls_sampler_alloc(
+    tsls_sampler_t *self, const tsls_index_t *index, int model, int flags);
+int tsls_sampler_free(tsls_sampler_t *self);
+/* Draw a copying path for the haplotype over the sites [start, end) with
+ * probability equal to its posterior probability. The draws are a function
+ * of the seed. The path's segments are listed from right to left, and
+ * log_likelihood is set to the log of the likelihood of the haplotype. */
+int tsls_sampler_run(tsls_sampler_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_rate, const double *mismatch_rate, uint64_t seed,
+    tsk_id_t start, tsk_id_t end, tsls_allele_t *matched_haplotype, size_t *path_length,
+    double *path_left, double *path_right, tsk_id_t *path_parent,
+    double *log_likelihood);
+
+int tsls_forward_alloc(
+    tsls_forward_t *self, const tsls_index_t *index, int model, int flags);
+int tsls_forward_free(tsls_forward_t *self);
+int tsls_forward_run(tsls_forward_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_rate, const double *mismatch_rate,
     tsls_compressed_matrix_t *output);
-int tsls_hmm_print_state(tsls_hmm_t *self, FILE *out);
-double tsls_hmm_get_mean_traceback_size(tsls_hmm_t *self);
-double tsls_hmm_get_mean_delta_size(const tsls_hmm_t *self);
-size_t tsls_hmm_get_total_memory(tsls_hmm_t *self);
-int tsls_hmm_release_memory(tsls_hmm_t *self);
+
+int tsls_backward_alloc(
+    tsls_backward_t *self, const tsls_index_t *index, int model, int flags);
+int tsls_backward_free(tsls_backward_t *self);
+/* forward_normalisation_factor is the normalisation factors of the output
+ * of tsls_forward_run for the same haplotype, rates and model. */
+int tsls_backward_run(tsls_backward_t *self, const tsls_allele_t *haplotype,
+    const double *recombination_rate, const double *mismatch_rate,
+    const double *forward_normalisation_factor, tsls_compressed_matrix_t *output);
 
 /* Initialise the sweep for the specified index, which must outlive it, and
  * likelihood model (TSLS_MODEL_ALL_NODES etc.). A sweep is for one thread at

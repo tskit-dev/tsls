@@ -27,7 +27,7 @@ import run as run_module
 
 # The C function that runs one Viterbi match. Collection is switched on
 # only inside it.
-VITERBI_FUNCTION = "tsls_hmm_viterbi"
+VITERBI_FUNCTION = "tsls_viterbi_run"
 
 # (workload, number of queries, number of sites). Each was about 2G
 # instructions in tsinfer-hmm. For the sample, the reference is cut at the

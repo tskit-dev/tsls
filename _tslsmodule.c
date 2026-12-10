@@ -29,7 +29,13 @@ typedef struct {
 
 typedef struct {
     PyObject_HEAD
-    tsls_hmm_t *hmm;
+    tsls_viterbi_t *hmm;
+    /* The other algorithms, which are made when they are first run */
+    tsls_forward_t *forward;
+    tsls_backward_t *backward;
+    tsls_sampler_t *sampler;
+    int model;
+    int flags;
     Index *index;
 } Hmm;
 
@@ -311,13 +317,59 @@ Hmm_check_state(Hmm *self)
     return ret;
 }
 
+/* Make the specified algorithm of the Hmm if it has not been run before.
+ * Returns -1 with an exception set if it cannot be made. */
+#define DEFINE_HMM_GET(name)                                                            \
+    static int Hmm_get_##name(Hmm *self)                                                \
+    {                                                                                   \
+        int err;                                                                        \
+                                                                                        \
+        if (self->name != NULL) {                                                       \
+            return 0;                                                                   \
+        }                                                                               \
+        self->name = PyMem_Calloc(1, sizeof(*self->name));                              \
+        if (self->name == NULL) {                                                       \
+            PyErr_NoMemory();                                                           \
+            return -1;                                                                  \
+        }                                                                               \
+        err = tsls_##name##_alloc(                                                      \
+            self->name, self->index->index, self->model, self->flags);                  \
+        if (err != 0) {                                                                 \
+            handle_library_error(err);                                                  \
+            tsls_##name##_free(self->name);                                             \
+            PyMem_Free(self->name);                                                     \
+            self->name = NULL;                                                          \
+            return -1;                                                                  \
+        }                                                                               \
+        return 0;                                                                       \
+    }
+
+DEFINE_HMM_GET(forward)
+DEFINE_HMM_GET(backward)
+DEFINE_HMM_GET(sampler)
+
 static void
 Hmm_dealloc(Hmm *self)
 {
     if (self->hmm != NULL) {
-        tsls_hmm_free(self->hmm);
+        tsls_viterbi_free(self->hmm);
         PyMem_Free(self->hmm);
         self->hmm = NULL;
+    }
+    if (self->forward != NULL) {
+        tsls_forward_free(self->forward);
+        PyMem_Free(self->forward);
+        self->forward = NULL;
+    }
+    if (self->backward != NULL) {
+        tsls_backward_free(self->backward);
+        PyMem_Free(self->backward);
+        self->backward = NULL;
+    }
+    if (self->sampler != NULL) {
+        tsls_sampler_free(self->sampler);
+        PyMem_Free(self->sampler);
+        self->sampler = NULL;
     }
     Py_XDECREF(self->index);
     Py_TYPE(self)->tp_free((PyObject *) self);
@@ -346,7 +398,7 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
         goto out;
     }
 
-    self->hmm = PyMem_Calloc(1, sizeof(tsls_hmm_t));
+    self->hmm = PyMem_Calloc(1, sizeof(tsls_viterbi_t));
     if (self->hmm == NULL) {
         PyErr_NoMemory();
         goto out;
@@ -354,11 +406,13 @@ Hmm_init(Hmm *self, PyObject *args, PyObject *kwds)
     if (extended_checks) {
         flags |= TSLS_EXTENDED_CHECKS;
     }
-    err = tsls_hmm_alloc(self->hmm, self->index->index, model, flags);
+    self->model = model;
+    self->flags = flags;
+    err = tsls_viterbi_alloc(self->hmm, self->index->index, model, flags);
     if (err != 0) {
         handle_library_error(err);
         /* The Hmm is left uninitialised, so that it cannot be run */
-        tsls_hmm_free(self->hmm);
+        tsls_viterbi_free(self->hmm);
         PyMem_Free(self->hmm);
         self->hmm = NULL;
         goto out;
@@ -502,7 +556,6 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
     PyArrayObject *mismatch_array = NULL;
     PyArrayObject *forward_norm_array = NULL;
     const size_t num_sites = self->hmm->state.index->num_sites;
-    tsls_hmm_params_t params = { 0 };
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
 
@@ -531,9 +584,9 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
             goto out;
         }
     }
-    params.recombination_rate = PyArray_DATA(recombination_array);
-    params.mismatch_rate = PyArray_DATA(mismatch_array);
-    params.prune_threshold = 0;
+    if (forward_norm_array == NULL ? Hmm_get_forward(self) : Hmm_get_backward(self)) {
+        goto out;
+    }
     err = tsls_compressed_matrix_alloc(
         &cm, num_sites, 2 * (self->hmm->state.num_nodes + 1) * sizeof(double));
     cm_allocated = true;
@@ -544,11 +597,13 @@ Hmm_run_compressed_matrix(Hmm *self, PyObject *haplotype, PyObject *recombinatio
 
     Py_BEGIN_ALLOW_THREADS
     if (forward_norm_array == NULL) {
-        err = tsls_hmm_forward(
-            self->hmm, &params, (tsls_allele_t *) PyArray_DATA(haplotype_array), &cm);
-    } else {
-        err = tsls_hmm_backward(self->hmm, &params,
+        err = tsls_forward_run(self->forward,
             (tsls_allele_t *) PyArray_DATA(haplotype_array),
+            PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array), &cm);
+    } else {
+        err = tsls_backward_run(self->backward,
+            (tsls_allele_t *) PyArray_DATA(haplotype_array),
+            PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array),
             (double *) PyArray_DATA(forward_norm_array), &cm);
     }
     Py_END_ALLOW_THREADS
@@ -600,7 +655,6 @@ Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
     PyArrayObject *match = NULL;
     PyArrayObject *left_min = NULL;
     PyArrayObject *left_max = NULL;
-    tsls_hmm_params_t params = { 0 };
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
     size_t num_edges;
@@ -612,7 +666,7 @@ Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    params.prune_threshold = 0;
+    tsls_viterbi_options_t options = { 0, false, 0 };
     if (method == SAMPLE_PATH) {
         if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|$O", sample_kwlist,
                 &haplotype, &recombination, &mismatch, &start, &end, &seed)) {
@@ -625,17 +679,17 @@ Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
     } else if (with_matrix) {
         if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d$O", matrix_kwlist,
                 &haplotype, &recombination, &mismatch, &start, &end,
-                &params.prune_threshold, &seed)) {
+                &options.prune_threshold, &seed)) {
             goto out;
         }
     } else {
         if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di$O", kwlist, &haplotype,
-                &recombination, &mismatch, &start, &end, &params.prune_threshold,
+                &recombination, &mismatch, &start, &end, &options.prune_threshold,
                 &sparse_min_sites, &seed)) {
             goto out;
         }
         /* Set for every run, so that it never carries over from the last */
-        err = tsls_hmm_set_sparse_min_sites(self->hmm, sparse_min_sites);
+        err = tsls_viterbi_set_sparse_min_sites(self->hmm, sparse_min_sites);
         if (err != 0) {
             handle_library_error(err);
             goto out;
@@ -646,12 +700,12 @@ Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
         if (seed_index == NULL) {
             goto out;
         }
-        params.seed = PyLong_AsUnsignedLongLong(seed_index);
+        options.seed = PyLong_AsUnsignedLongLong(seed_index);
         Py_DECREF(seed_index);
         if (PyErr_Occurred()) {
             goto out;
         }
-        params.sample_ties = method != SAMPLE_PATH;
+        options.sample_ties = method != SAMPLE_PATH;
     }
     num_sites = self->hmm->state.index->num_sites;
     haplotype_array = parse_haplotype(haplotype, self->hmm->state.index->num_sites);
@@ -667,8 +721,9 @@ Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
     if (mismatch_array == NULL) {
         goto out;
     }
-    params.recombination_rate = PyArray_DATA(recombination_array);
-    params.mismatch_rate = PyArray_DATA(mismatch_array);
+    if (method == SAMPLE_PATH && Hmm_get_sampler(self) != 0) {
+        goto out;
+    }
     dims[0] = (npy_intp) num_sites;
     left = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
     right = (PyArrayObject *) PyArray_SimpleNew(1, dims, NPY_FLOAT64);
@@ -697,16 +752,18 @@ Hmm_run_path(Hmm *self, PyObject *args, PyObject *kwds, enum path_method method)
     }
     Py_BEGIN_ALLOW_THREADS
     if (method == SAMPLE_PATH) {
-        err = tsls_hmm_sample_path(self->hmm, &params, start, end,
-            PyArray_DATA(haplotype_array), PyArray_DATA(match), &num_edges,
+        err = tsls_sampler_run(self->sampler, PyArray_DATA(haplotype_array),
+            PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array),
+            options.seed, start, end, PyArray_DATA(match), &num_edges,
             PyArray_DATA(left), PyArray_DATA(right), PyArray_DATA(parent),
             &log_likelihood);
     } else {
-        err = tsls_hmm_viterbi(self->hmm, &params, (tsk_id_t) start, (tsk_id_t) end,
+        err = tsls_viterbi_run(self->hmm,
             (tsls_allele_t *) PyArray_DATA(haplotype_array),
-            (tsls_allele_t *) PyArray_DATA(match), &num_edges, PyArray_DATA(left),
-            PyArray_DATA(right), PyArray_DATA(parent), PyArray_DATA(left_min),
-            PyArray_DATA(left_max), with_matrix ? &cm : NULL);
+            PyArray_DATA(recombination_array), PyArray_DATA(mismatch_array), &options,
+            (tsk_id_t) start, (tsk_id_t) end, (tsls_allele_t *) PyArray_DATA(match),
+            &num_edges, PyArray_DATA(left), PyArray_DATA(right), PyArray_DATA(parent),
+            PyArray_DATA(left_min), PyArray_DATA(left_max), with_matrix ? &cm : NULL);
     }
     Py_END_ALLOW_THREADS
     if (err != 0) {
@@ -818,7 +875,7 @@ Hmm_release_memory(Hmm *self, PyObject *Py_UNUSED(ignored))
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    err = tsls_hmm_release_memory(self->hmm);
+    err = tsls_viterbi_release_memory(self->hmm);
     if (err != 0) {
         handle_library_error(err);
         goto out;
@@ -836,7 +893,7 @@ Hmm_get_mean_traceback_size(Hmm *self, void *closure)
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    ret = Py_BuildValue("d", tsls_hmm_get_mean_traceback_size(self->hmm));
+    ret = Py_BuildValue("d", tsls_viterbi_get_mean_traceback_size(self->hmm));
 out:
     return ret;
 }
@@ -849,7 +906,7 @@ Hmm_get_mean_num_values(Hmm *self, void *closure)
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    ret = Py_BuildValue("d", tsls_hmm_get_mean_num_values(self->hmm));
+    ret = Py_BuildValue("d", tsls_viterbi_get_mean_num_values(self->hmm));
 out:
     return ret;
 }
@@ -875,7 +932,7 @@ Hmm_get_mean_num_updated(Hmm *self, void *closure)
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    ret = Py_BuildValue("d", tsls_hmm_get_mean_num_updated(self->hmm));
+    ret = Py_BuildValue("d", tsls_viterbi_get_mean_num_updated(self->hmm));
 out:
     return ret;
 }
@@ -888,7 +945,7 @@ Hmm_get_mean_delta_size(Hmm *self, void *closure)
     if (Hmm_check_state(self) != 0) {
         goto out;
     }
-    ret = Py_BuildValue("d", tsls_hmm_get_mean_delta_size(self->hmm));
+    ret = Py_BuildValue("d", tsls_viterbi_get_mean_delta_size(self->hmm));
 out:
     return ret;
 }
@@ -920,7 +977,7 @@ Hmm_get_total_memory(Hmm *self, void *closure)
     /* Without atomics, return an obviously wrong value */
     val = (unsigned long) PY_SSIZE_T_MAX;
 #else
-    val = tsls_hmm_get_total_memory(self->hmm);
+    val = tsls_viterbi_get_total_memory(self->hmm);
 #endif
     ret = Py_BuildValue("k", val);
 
