@@ -530,7 +530,7 @@ typedef struct {
 } tsls_slot_value_t;
 
 /* The state of the two passes that give the probability of each allele at
- * each site of a haplotype (see tsls_sweep_allele_probabilities, and the
+ * each site of a haplotype (see tsls_sweep_run, and the
  * method in hmm.c). The index is borrowed. */
 typedef struct {
     const tsls_index_t *index;
@@ -703,7 +703,7 @@ int tsls_sweep_free(tsls_sweep_t *self);
  * the forward algorithm at site j. The rates and normalisation_factor have
  * an entry for each site. num_alleles is at least the number of alleles of
  * every site. The memory of a run is kept for the runs after it. */
-int tsls_sweep_allele_probabilities(tsls_sweep_t *self, const tsls_allele_t *haplotype,
+int tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
     const double *recombination_rate, const double *mismatch_rate,
     tsk_size_t num_alleles, double *normalisation_factor, double *probabilities);
 

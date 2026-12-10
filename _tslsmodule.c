@@ -1163,8 +1163,7 @@ Sweep_allele_probabilities(Sweep *self, PyObject *args, PyObject *kwds)
     }
 
     Py_BEGIN_ALLOW_THREADS
-    err = tsls_sweep_allele_probabilities(self->sweep,
-        (tsls_allele_t *) PyArray_DATA(haplotype_array),
+    err = tsls_sweep_run(self->sweep, (tsls_allele_t *) PyArray_DATA(haplotype_array),
         (double *) PyArray_DATA(recombination_array),
         (double *) PyArray_DATA(mismatch_array), num_alleles,
         (double *) PyArray_DATA(normalisation_factor),

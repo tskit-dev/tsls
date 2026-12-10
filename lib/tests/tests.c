@@ -1530,7 +1530,7 @@ check_allele_probabilities(fixture_t *self, const params_t *params,
     double total;
     tsk_size_t j, u, a;
 
-    ret = tsls_sweep_allele_probabilities(
+    ret = tsls_sweep_run(
         &self->sweep, h, params->recombination_rate, params->mismatch_rate, A, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     for (j = 0; j < m; j++) {
@@ -2114,7 +2114,7 @@ test_no_sites(void)
     CU_ASSERT_EQUAL(tsls_compressed_matrix_get_total_values(&matrix), 0);
     ret = tsls_sweep_alloc(&sweep, &index, TSLS_MODEL_ALL_NODES);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_sweep_allele_probabilities(&sweep, h, rho, mu, 1, norm, left);
+    ret = tsls_sweep_run(&sweep, h, rho, mu, 1, norm, left);
     CU_ASSERT_EQUAL(ret, 0);
     CU_ASSERT_EQUAL(norm[0], 1);
     tsls_sweep_free(&sweep);
@@ -2281,10 +2281,10 @@ test_match_impossible(void)
         &result.path_length, result.left, result.right, result.parent, &log_likelihood);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_ZERO_PATH_WEIGHT);
     /* With or without an allele at the site that has no nodes */
-    ret = tsls_sweep_allele_probabilities(
+    ret = tsls_sweep_run(
         &fixture.sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
-    ret = tsls_sweep_allele_probabilities(
+    ret = tsls_sweep_run(
         &fixture.sweep, missing, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_MATCH_IMPOSSIBLE);
     /* The error says why, if the rates there are extreme */
@@ -3187,7 +3187,7 @@ test_sweep(void)
     for (site = 0; site < m; site += 3) {
         h[site] = TSLS_MISSING_DATA;
     }
-    ret = tsls_sweep_allele_probabilities(
+    ret = tsls_sweep_run(
         sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT(sweep->haplotype == NULL);
@@ -3195,7 +3195,7 @@ test_sweep(void)
     CU_ASSERT(sweep->mismatch_rate == NULL);
     ret = tsls_sweep_alloc(&other, &fixture.index, fixture.model);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
-    ret = tsls_sweep_allele_probabilities(
+    ret = tsls_sweep_run(
         &other, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, other_norm, other_Q);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
     CU_ASSERT_EQUAL(memcmp(norm, other_norm, m * sizeof(*norm)), 0);
@@ -3203,16 +3203,16 @@ test_sweep(void)
     tsls_sweep_free(&other);
 
     /* Fewer columns than a site has alleles */
-    ret = tsls_sweep_allele_probabilities(
+    ret = tsls_sweep_run(
         sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES - 1, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_PARAM_VALUE);
     /* An allele that the site does not have */
     h[m - 1] = REFERENCE_NUM_ALLELES;
-    ret = tsls_sweep_allele_probabilities(
+    ret = tsls_sweep_run(
         sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
     h[m - 1] = -2;
-    ret = tsls_sweep_allele_probabilities(
+    ret = tsls_sweep_run(
         sweep, h, rho_values, mu_values, REFERENCE_NUM_ALLELES, norm, Q);
     CU_ASSERT_EQUAL(ret, TSLS_ERR_BAD_HAPLOTYPE_ALLELE);
 

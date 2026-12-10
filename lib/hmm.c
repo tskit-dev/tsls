@@ -9,8 +9,27 @@
  * whose value equals the value it would inherit from its parent. Every root
  * always has a value.
  *
- * The same machinery runs the Viterbi, forward and backward algorithms,
- * for the models described in docs/likelihood_model.md. At each site we
+ * The tree at a position and the values of its nodes are a tsls_state_t,
+ * which knows nothing of the algorithms or of the likelihood model. Each
+ * algorithm is a struct that has a state and the memory that only it
+ * needs, with a loop over the sites that moves the state's tree to each
+ * site and then processes the site:
+ *
+ * - tsls_viterbi_t finds a most likely copying path. Its values are costs,
+ *   minus the logs of the likelihoods, and it records each change to them
+ *   for its traceback.
+ * - tsls_forward_t and tsls_backward_t compute the forward and backward
+ *   matrices.
+ * - tsls_sampler_t draws a path from its posterior distribution, in a
+ *   forward pass and a traceback.
+ * - tsls_sweep_t computes the posterior probability of each allele at each
+ *   site. It keeps a value for every node of its tree, and shares nothing
+ *   with the others but the index.
+ *
+ * What an algorithm needs of the tree updates is in the arguments that it
+ * passes them (see tsls_state_update_tree).
+ *
+ * The models are described in docs/likelihood_model.md. At each site we
  * recombine with probability rho, and then copy a node chosen uniformly
  * from n nodes; otherwise we stay on the same node. In the all_nodes model
  * n is the number of nodes of the tree sequence (the path ends if the node
@@ -25,12 +44,12 @@
  * set to it, so that no value underflows to zero.
  *
  * A site is processed in one of two ways. Dense processing visits every
- * node with a value, and is what the forward and backward algorithms always
- * do. Sparse processing, in Viterbi only, visits just the nodes that
- * mismatch at the site, which it finds from a numbering of the tree: a tree
- * is numbered if it has at least sparse_min_sites sites, and a site of a
- * numbered tree is sparse when it can be and dense otherwise (see
- * tsls_viterbi_process_site_sparse).
+ * node with a value, and is what the forward and backward algorithms and
+ * the sampler always do. Sparse processing, in Viterbi only, visits just
+ * the nodes that mismatch at the site, which it finds from a numbering of
+ * the tree: a tree is numbered if it has at least sparse_min_sites sites,
+ * and a site of a numbered tree is sparse when it can be and dense
+ * otherwise (see tsls_viterbi_process_site_sparse).
  *
  * When a node enters the tree it gets the value 0, and so it can only be
  * reached by recombination. When a node leaves the tree, the probability
@@ -5604,7 +5623,7 @@ out:
  * The probabilities of a site sum to 1, up to rounding. The memory that a
  * run needs is kept for the runs after it. */
 int
-tsls_sweep_allele_probabilities(tsls_sweep_t *self, const tsls_allele_t *haplotype,
+tsls_sweep_run(tsls_sweep_t *self, const tsls_allele_t *haplotype,
     const double *recombination_rate, const double *mismatch_rate,
     tsk_size_t num_alleles, double *normalisation_factor, double *probabilities)
 {
