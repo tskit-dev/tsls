@@ -384,7 +384,7 @@ def _matrix_probabilities(forward, backward, arrays, h, r, mismatch):
 
 def _sweep_probabilities(sweep, h, r, mismatch):
     """
-    As _matrix_probabilities, from the tsls.Sweep, which sums the
+    As _matrix_probabilities, from the tsls.AlleleProbabilities, which sums the
     probabilities in two passes without storing either matrix. Its time is
     given as that of the forward algorithm, and it does not say how many
     values it stored.
@@ -398,11 +398,11 @@ def _sweep_probabilities(sweep, h, r, mismatch):
 def _make_worker(index, method):
     """
     Return what a thread runs the method with: the (tsls.Forward,
-    tsls.Backward) tuple for the matrices, and a tsls.Sweep otherwise.
+    tsls.Backward) tuple for the matrices, and a tsls.AlleleProbabilities otherwise.
     """
     if method == "matrices":
         return tsls.Forward(index), tsls.Backward(index)
-    return tsls.Sweep(index)
+    return tsls.AlleleProbabilities(index)
 
 
 def _run(function, work, index, method, num_threads):
@@ -449,7 +449,7 @@ def impute(
     window_size sites with margin more sites on each side, whose values
     are discarded. With the method "matrices" the probabilities are summed
     from the matrices of a tsls.Forward and a tsls.Backward. With "sweep"
-    they are those of a tsls.Sweep, which gives the same probabilities
+    they are those of a tsls.AlleleProbabilities, which gives the same probabilities
     without storing the matrices.
 
     - P[j, k, a] is the probability that haplotype j has allele a at site
@@ -511,7 +511,7 @@ def impute(
         # The forward likelihood of a haplotype with every site missing
         nothing = np.full(cut_end - cut_start, tsls.MISSING_DATA, dtype=np.int8)
         if method == "sweep":
-            factor = tsls.Sweep(index).run(nothing, r, mismatch)[1]
+            factor = tsls.AlleleProbabilities(index).run(nothing, r, mismatch)[1]
         else:
             matrix = tsls.Forward(index).run(nothing, r, mismatch)
             factor = matrix.normalisation_factor

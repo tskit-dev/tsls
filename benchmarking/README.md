@@ -261,7 +261,7 @@ again in `conserving` out of a node that ends, where it does not depend
 on `r` at all.
 
 **tsinfer, whole inferences.** tsinfer main (with tsls from this branch and the model passed to its
-`MatchingManager`) on two subsets of 1000 Genomes chr20: 10 to 12 Mb with
+`ViterbiManager`) on two subsets of 1000 Genomes chr20: 10 to 12 Mb with
 every 8th sample, and 10 to 14 Mb with every 4th, biallelic SNPs with a
 known ancestral allele, `r = 0.01` and `mu = 1e-20`, 3 threads. The tree
 sequences are the output of `tsinfer match`.

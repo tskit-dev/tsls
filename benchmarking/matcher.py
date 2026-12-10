@@ -257,7 +257,7 @@ class Matcher:
     def viterbi(self, viterbi, h, start=0, end=None, sparse_min_sites=None):
         """
         Run the specified tsls.Viterbi with the parameters of the model,
-        and return the tsls.ViterbiMatch.
+        and return the tsls.ViterbiPath.
         """
         return viterbi.run(
             h,

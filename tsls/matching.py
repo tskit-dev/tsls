@@ -210,7 +210,7 @@ class CompressedMatrix:
     The values computed by the Viterbi, forward or backward algorithm:
     :meth:`tsls.Forward.run` and :meth:`tsls.Backward.run`
     return one, and :meth:`tsls.Viterbi.run_matrix` returns one as the
-    ``matrix`` of its :class:`tsls.ViterbiMatch`. At each site it stores a
+    ``matrix`` of its :class:`tsls.ViterbiPath`. At each site it stores a
     list of (node, value) pairs, and the value of a node in the tree is the
     value of its nearest ancestor (including itself) in this list.
 
@@ -312,7 +312,7 @@ class CompressedMatrix:
 
 
 # The statistics of a Viterbi run, in the order that _tsls.Viterbi returns
-# them, which are attributes of the ViterbiMatch.
+# them, which are attributes of the ViterbiPath.
 _VITERBI_STATISTICS = [
     "mean_traceback_size",
     "mean_num_values",
@@ -323,7 +323,7 @@ _VITERBI_STATISTICS = [
 ]
 
 
-class ViterbiMatch:
+class ViterbiPath:
     """
     The result of the Viterbi algorithm on a haplotype, as
     :meth:`tsls.Viterbi.run` and :meth:`tsls.Viterbi.run_matrix` return it:
@@ -345,7 +345,7 @@ class ViterbiMatch:
     it never does. Likelihoods that differ by no more than rounding count
     as the same (see :ref:`sec_likelihood_model`).
 
-    The attributes of a ViterbiMatch are:
+    The attributes of a ViterbiPath are:
 
     - ``left``, ``right``, ``parent``: arrays with one value for each
       segment of the path, **from right to left** along the sequence:
@@ -402,10 +402,10 @@ class ViterbiMatch:
 
 class SampledPath:
     """
-    A copying path drawn by :meth:`tsls.Sampler.run`. The arrays
+    A copying path drawn by :meth:`tsls.PathSampler.run`. The arrays
     ``left``, ``right`` and ``parent`` list its segments from right to left.
     A segment copies its parent over ``[left, right)``, with the same
-    coordinate convention as :class:`tsls.ViterbiMatch`.
+    coordinate convention as :class:`tsls.ViterbiPath`.
     ``matched_haplotype`` gives the alleles of those parents, with
     :data:`tsls.MISSING_DATA` outside the site window ``[start, end)``.
     ``log_likelihood`` is the log of the sum of the copying-path weights
@@ -486,7 +486,7 @@ class Viterbi(_tsls.Viterbi):
 
     Reuse a Viterbi across runs in one thread. For concurrent runs, share
     the :class:`tsls.Index` and create one Viterbi per thread, or use
-    :class:`tsls.MatchingManager`.
+    :class:`tsls.ViterbiManager`.
 
     :param tsls.Index index: The index of the tree sequence to match
         against.
@@ -520,9 +520,9 @@ class Viterbi(_tsls.Viterbi):
             index, model=_model_code(model), extended_checks=extended_checks
         )
 
-    def _viterbi_match(self, result, start, end):
+    def _viterbi_path(self, result, start, end):
         """
-        Return the ViterbiMatch for the result of a run on the sites
+        Return the ViterbiPath for the result of a run on the sites
         [start, end).
         """
         path_len, left, right, parent, matched, left_min, left_max = result[:7]
@@ -530,7 +530,7 @@ class Viterbi(_tsls.Viterbi):
         matrix = None
         if len(result) > 8:
             matrix = CompressedMatrix(self.index.ts, *result[8])
-        return ViterbiMatch(
+        return ViterbiPath(
             left[:path_len],
             right[:path_len],
             parent[:path_len],
@@ -561,7 +561,7 @@ class Viterbi(_tsls.Viterbi):
         gives. Among equally likely paths, which one is returned is not
         specified, and can change between versions of tsls. The paths that
         differ only in where a breakpoint is are described by the
-        ``left_min`` and ``left_max`` of the :class:`tsls.ViterbiMatch`.
+        ``left_min`` and ``left_max`` of the :class:`tsls.ViterbiPath`.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
@@ -588,7 +588,7 @@ class Viterbi(_tsls.Viterbi):
             haplotypes, use a separate seed for each. Changing the method,
             ``sparse_min_sites``, or ``prune_threshold`` can change the path for
             the same seed. See :ref:`sec_viterbi_ties`.
-        :return: The :class:`tsls.ViterbiMatch`.
+        :return: The :class:`tsls.ViterbiPath`.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
         """
         if end is None:
@@ -606,7 +606,7 @@ class Viterbi(_tsls.Viterbi):
             end,
             **options,
         )
-        return self._viterbi_match(result, start, end)
+        return self._viterbi_path(result, start, end)
 
     def run_matrix(
         self,
@@ -632,7 +632,7 @@ class Viterbi(_tsls.Viterbi):
             number of sites.
         :param float prune_threshold: As for :meth:`run`.
         :param int seed: As for :meth:`run`.
-        :return: The :class:`tsls.ViterbiMatch`, whose ``matrix`` is the
+        :return: The :class:`tsls.ViterbiPath`, whose ``matrix`` is the
             :class:`tsls.CompressedMatrix` of the values stored in the
             traceback.
         :raises tsls.MatchImpossible: If no path has a likelihood above zero.
@@ -650,10 +650,10 @@ class Viterbi(_tsls.Viterbi):
             end,
             **options,
         )
-        return self._viterbi_match(result, start, end)
+        return self._viterbi_path(result, start, end)
 
 
-class Sampler(_tsls.Sampler):
+class PathSampler(_tsls.Sampler):
     """
     Draws copying paths for a haplotype from their posterior distribution
     under the Li and Stephens HMM: each run is a pass of the forward
@@ -661,14 +661,14 @@ class Sampler(_tsls.Sampler):
     preserves zero-probability transitions and emissions.
 
     The haplotype and the rates of a run are as for :class:`tsls.Viterbi`.
-    Reuse a Sampler across runs in one thread. For concurrent runs, share
-    the :class:`tsls.Index` and create one Sampler per thread.
+    Reuse a PathSampler across runs in one thread. For concurrent runs, share
+    the :class:`tsls.Index` and create one PathSampler per thread.
 
     :param tsls.Index index: The index of the tree sequence to match
         against.
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
 
-    The attributes of a Sampler are:
+    The attributes of a PathSampler are:
 
     - ``index``: the :class:`tsls.Index`.
     - ``model``: the name of the likelihood model.
@@ -688,7 +688,7 @@ class Sampler(_tsls.Sampler):
         the observed haplotype over ``[start, end)``.
         Every copying node, including an internal node or a leaf that
         inherits its forward value, is drawn with its posterior probability
-        under the Sampler's model.
+        under the PathSampler's model.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
@@ -821,24 +821,24 @@ class Backward(_tsls.Backward):
         return CompressedMatrix(self.index.ts, *arrays)
 
 
-class Sweep(_tsls.Sweep):
+class AlleleProbabilities(_tsls.Sweep):
     """
     The probability that each site of a haplotype was copied from a node
     with each allele, by the forward and backward algorithms of
     :class:`tsls.Forward` and :class:`tsls.Backward`, without storing
     either matrix. See :meth:`run`.
 
-    A Sweep has its own working memory, in proportion to the number of
+    An AlleleProbabilities has its own working memory, in proportion to the number of
     nodes in a tree and to the number of sites of a haplotype that have
-    alleles, which it keeps between runs. Reuse a Sweep across runs in one
+    alleles, which it keeps between runs. Reuse an AlleleProbabilities across runs in one
     thread. For concurrent runs, share the :class:`tsls.Index` and create
-    one Sweep per thread.
+    one AlleleProbabilities per thread.
 
     :param tsls.Index index: The index of the tree sequence to match
         against.
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
 
-    The attributes of a Sweep are:
+    The attributes of an AlleleProbabilities are:
 
     - ``index``: the :class:`tsls.Index`.
     - ``model``: the name of the likelihood model.
@@ -891,7 +891,7 @@ class Sweep(_tsls.Sweep):
         )
 
 
-class MatchingManager:
+class ViterbiManager:
     """
     Runs matches against a :class:`tsls.Index` in worker threads. Each
     match is given a :class:`tsls.Viterbi` that no other match is using. The
@@ -903,7 +903,7 @@ class MatchingManager:
         def run_match(viterbi, h):
             return viterbi.run(h, recombination, mismatch)
 
-        with tsls.MatchingManager(index, num_threads=8) as manager:
+        with tsls.ViterbiManager(index, num_threads=8) as manager:
             for match in manager.run(run_match, haplotypes):
                 ...
 
@@ -930,7 +930,7 @@ class MatchingManager:
     :param int memory_limit: The limit on the traceback memory of the Viterbis,
         in bytes. The default is no limit.
 
-    The attributes of a MatchingManager are:
+    The attributes of a ViterbiManager are:
 
     - ``index``: the :class:`tsls.Index`.
     - ``model``: the name of the likelihood model.
@@ -1043,7 +1043,7 @@ class MatchingManager:
         :return: An iterator over the values returned by the function.
         """
         if self._closed:
-            raise RuntimeError("The MatchingManager is closed")
+            raise RuntimeError("The ViterbiManager is closed")
         if self._executor is None:
             for item in work:
                 yield self._match(function, item)

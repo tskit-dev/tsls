@@ -77,7 +77,7 @@ method_option = click.option(
     type=click.Choice(["sweep", "matrices"]),
     default="sweep",
     show_default=True,
-    help="Sum the probabilities with a tsls.Sweep, which stores neither "
+    help="Sum the probabilities with a tsls.AlleleProbabilities, which stores neither "
     "matrix, or from the matrices of a tsls.Forward and a tsls.Backward",
 )
 

@@ -8,6 +8,7 @@ import tsls
 
 # The names tsinfer and sc2ts use, and the rest of the API.
 API = [
+    "AlleleProbabilities",
     "Backward",
     "CompressedMatrix",
     "Forward",
@@ -15,13 +16,12 @@ API = [
     "LibraryError",
     "MISSING_DATA",
     "MatchImpossible",
-    "MatchingManager",
+    "PathSampler",
     "SampledPath",
-    "Sampler",
-    "Sweep",
     "THRESHOLD_TOLERANCE",
     "Viterbi",
-    "ViterbiMatch",
+    "ViterbiManager",
+    "ViterbiPath",
     "__version__",
     "mismatch_odds",
     "mismatch_probability",

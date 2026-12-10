@@ -1,6 +1,6 @@
 """
 Tests for the likelihood models of tsls.Viterbi, tsls.Forward,
-tsls.Backward, tsls.Sweep and tsls.MatchingManager
+tsls.Backward, tsls.AlleleProbabilities and tsls.ViterbiManager
 (docs/likelihood_model.md): every algorithm against the reference
 implementation in each model.
 """
@@ -34,7 +34,13 @@ A_NUM = len(ALLELES)
 MODELS = ["all_nodes", "tree_nodes", "conserving"]
 RATES = [(0.05, 0.02), (0.3, 0.1), (1e-4, 1e-3)]
 # The classes that run an algorithm, which all have a model
-ALGORITHMS = [tsls.Viterbi, tsls.Sampler, tsls.Forward, tsls.Backward, tsls.Sweep]
+ALGORITHMS = [
+    tsls.Viterbi,
+    tsls.PathSampler,
+    tsls.Forward,
+    tsls.Backward,
+    tsls.AlleleProbabilities,
+]
 
 
 def make_viterbi(index, model="all_nodes"):
@@ -135,7 +141,7 @@ def check_viterbi(
 def check_matrices(forward, backward, states, h, rho, mu, *, rtol=1e-10, viterbi=None):
     """
     Check the matrices of the Forward and the Backward, which have the same
-    index and model, the allele probabilities of a Sweep made like them,
+    index and model, the results of an AlleleProbabilities made like them,
     and the matrix of the Viterbi if there is one, against the reference
     in their model, and return the normalisation factors of the forward
     algorithm.
@@ -160,8 +166,8 @@ def check_matrices(forward, backward, states, h, rho, mu, *, rtol=1e-10, viterbi
     np.testing.assert_allclose(bm.decode(), B, rtol=rtol, atol=1e-300)
     np.testing.assert_allclose(np.sum(F * B, axis=1), 1)
 
-    sweep = tsls.Sweep(forward.index, model=forward.model)
-    Q, norm = sweep.run(h, rho, mu)
+    allele_probabilities = tsls.AlleleProbabilities(forward.index, model=forward.model)
+    Q, norm = allele_probabilities.run(h, rho, mu)
     np.testing.assert_allclose(norm, c, rtol=rtol)
     expected = np.zeros_like(Q)
     for allele in range(A_NUM):
@@ -271,7 +277,7 @@ class TestAgainstReference:
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize(("rho", "mu"), [(0.05, 0.02), (0.9, 0.2), (1e-8, 1e-8)])
 def test_mostly_missing(example, model, rho, mu):
-    # The sweep does not visit the nodes at a site with no allele, at these
+    # The nodes are not visited at a site with no allele, at these
     # rates or at rates where the scale of the values moves fast
     ts, index, states = example
     forward = make_forward(index, model)
@@ -454,13 +460,13 @@ class TestConserving:
         totals = {}
         for model in MODELS:
             forward = tsls.Forward(index, model=model)
-            sweep = tsls.Sweep(index, model=model)
+            allele_probabilities = tsls.AlleleProbabilities(index, model=model)
             total = 0
             for h in itertools.product(range(len(alleles)), repeat=m):
                 h = np.array(h, dtype=np.int8)
                 fm = forward.run(h, rho, mu)
                 total += np.exp(fm.log_likelihood)
-                _, norm = sweep.run(h, rho, mu)
+                _, norm = allele_probabilities.run(h, rho, mu)
                 np.testing.assert_allclose(norm, fm.normalisation_factor)
             totals[model] = total
         assert totals["conserving"] == pytest.approx(1)
@@ -483,7 +489,7 @@ class TestConserving:
         expected = 1 - (A_NUM - 1) * mu
         fm = tsls.Forward(index, model="conserving").run(h, rho, mu)
         np.testing.assert_allclose(fm.normalisation_factor, expected)
-        _, norm = tsls.Sweep(index, model="conserving").run(h, rho, mu)
+        _, norm = tsls.AlleleProbabilities(index, model="conserving").run(h, rho, mu)
         np.testing.assert_allclose(norm, expected)
 
     def test_same_as_tree_nodes_when_no_node_leaves(self):
@@ -672,7 +678,7 @@ class TestEmptyTree:
         with pytest.raises(tsls.MatchImpossible):
             make_forward(index, model).run(h, 0.1, 0.01)
         with pytest.raises(tsls.MatchImpossible):
-            tsls.Sweep(index, model=model).run(h, 0.1, 0.01)
+            tsls.AlleleProbabilities(index, model=model).run(h, 0.1, 0.01)
 
     def test_windows_on_either_side(self, model):
         ts = empty_tree_ts()
@@ -1032,10 +1038,10 @@ def changing_forest_ts(rng, num_sites, num_leaves):
     return finalise(tables)
 
 
-def check_sweep(ts, model, h, rho, mu):
+def check_allele_probabilities(ts, model, h, rho, mu):
     """
-    Check the allele probabilities and the normalisation factors of a
-    Sweep against the reference, and return them. The values of the
+    Check the allele probabilities and the normalisation factors of an
+    AlleleProbabilities against the reference, and return them. The values of the
     reference are sums of terms that are not negative, so they are exact
     whatever the rates.
     """
@@ -1045,8 +1051,12 @@ def check_sweep(ts, model, h, rho, mu):
     F, c = reference.forward(*args, forced=forced)
     B = reference.backward(*args, c, forced=forced)
     np.testing.assert_allclose(np.sum(F * B, axis=1), 1)
-    sweep = tsls.Sweep(tsls.Index(ts, alleles=AC), model=model)
-    Q, norm = sweep.run(h, np.broadcast_to(rho, m).copy(), np.broadcast_to(mu, m).copy())
+    allele_probabilities = tsls.AlleleProbabilities(
+        tsls.Index(ts, alleles=AC), model=model
+    )
+    Q, norm = allele_probabilities.run(
+        h, np.broadcast_to(rho, m).copy(), np.broadcast_to(mu, m).copy()
+    )
     np.testing.assert_allclose(norm, c, rtol=1e-8)
     expected = np.zeros_like(Q)
     for allele in range(2):
@@ -1055,9 +1065,9 @@ def check_sweep(ts, model, h, rho, mu):
     return Q, norm
 
 
-class TestSweepPrecision:
+class TestAlleleProbabilitiesPrecision:
     """
-    The sweep keeps sums over the nodes by adding and taking away, in which
+    A run keeps sums over the nodes by adding and taking away, in which
     the values of the nodes that are left can be lost when nodes with
     nearly all of the probability leave the tree. It then computes the
     site from the values of the nodes.
@@ -1070,7 +1080,7 @@ class TestSweepPrecision:
         # 10^20 times those of the others, which have all the probability.
         ts = star_ts([(2, 3), (4,), (1, 2, 4), (2,)], {2: [4], 3: [2]})
         h = np.array([0, -1, 0, 1], dtype=np.int8)
-        Q, _ = check_sweep(ts, "conserving", h, 0, 1e-20)
+        Q, _ = check_allele_probabilities(ts, "conserving", h, 0, 1e-20)
         np.testing.assert_allclose(Q[:2], [[1, 0], [1, 0]], rtol=1e-12)
 
     @pytest.mark.parametrize("model", MODELS)
@@ -1089,7 +1099,7 @@ class TestSweepPrecision:
             reference.node_states(ts, AC)[0][0], [1, 0, 0, 1, 1]
         )
         h = np.array([0, -1, 1], dtype=np.int8)
-        _, norm = check_sweep(ts, model, h, 0, mu)
+        _, norm = check_allele_probabilities(ts, model, h, 0, mu)
         if model == "conserving":
             # Nothing is lost when the nodes leave
             assert norm[1] == pytest.approx(1 - mu, rel=1e-12)
@@ -1117,7 +1127,7 @@ class TestSweepPrecision:
         assert list(index.num_tree_nodes) == [2, 3, 3, 2]
         h = np.full(4, tsls.MISSING_DATA, dtype=np.int8)
         r = np.array([0.3, rho, rho, 0])
-        _, norm = check_sweep(ts, model, h, r, 0.01)
+        _, norm = check_allele_probabilities(ts, model, h, r, 0.01)
         if model != "conserving":
             assert norm[3] < 3 * rho
 
@@ -1144,7 +1154,7 @@ class TestSweepPrecision:
             with np.errstate(all="ignore"):
                 _, c = reference.forward(*args, forced=forced)
             if np.all(c > 1e-250):
-                check_sweep(ts, model, h, rho, mu)
+                check_allele_probabilities(ts, model, h, rho, mu)
                 num_checked += 1
         assert num_checked > 20
 
@@ -1157,7 +1167,7 @@ class TestParameter:
 
     def test_manager_default(self):
         index = tsls.Index(isolated_root_ts())
-        with tsls.MatchingManager(index) as manager:
+        with tsls.ViterbiManager(index) as manager:
             assert manager.model == "all_nodes"
 
     @pytest.mark.parametrize("model", MODELS)
@@ -1169,10 +1179,10 @@ class TestParameter:
     @pytest.mark.parametrize("model", MODELS)
     def test_manager_attribute(self, model):
         index = tsls.Index(isolated_root_ts())
-        with tsls.MatchingManager(index, model=model) as manager:
+        with tsls.ViterbiManager(index, model=model) as manager:
             assert manager.model == model
 
-    @pytest.mark.parametrize("cls", [*ALGORITHMS, tsls.MatchingManager])
+    @pytest.mark.parametrize("cls", [*ALGORITHMS, tsls.ViterbiManager])
     def test_keyword_only(self, cls):
         index = tsls.Index(isolated_root_ts())
         with pytest.raises(TypeError):
@@ -1181,7 +1191,7 @@ class TestParameter:
     @pytest.mark.parametrize(
         "model", ["", "tree", "ALL_NODES", None, 0, 1, ["all_nodes"]]
     )
-    @pytest.mark.parametrize("cls", [*ALGORITHMS, tsls.MatchingManager])
+    @pytest.mark.parametrize("cls", [*ALGORITHMS, tsls.ViterbiManager])
     def test_unknown_model(self, cls, model):
         index = tsls.Index(isolated_root_ts())
         with pytest.raises(ValueError, match="Unknown model.*all_nodes"):
@@ -1202,9 +1212,7 @@ class TestParameter:
             k, h = item
             return k, viterbi.model, viterbi.run(h, 0.05, 0.02)
 
-        with tsls.MatchingManager(
-            index, model=model, num_threads=num_threads
-        ) as manager:
+        with tsls.ViterbiManager(index, model=model, num_threads=num_threads) as manager:
             results = list(manager.run(run_match, enumerate(H)))
         # The results are in the order that the matches finish
         assert sorted(k for k, _, _ in results) == list(range(len(H)))

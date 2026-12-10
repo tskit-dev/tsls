@@ -6,16 +6,16 @@ from _tsls import MISSING_DATA, LibraryError, MatchImpossible
 
 from ._version import __version__
 from .matching import (
+    AlleleProbabilities,
     Backward,
     CompressedMatrix,
     Forward,
     Index,
-    MatchingManager,
+    PathSampler,
     SampledPath,
-    Sampler,
-    Sweep,
     Viterbi,
-    ViterbiMatch,
+    ViterbiManager,
+    ViterbiPath,
 )
 from .model import (
     THRESHOLD_TOLERANCE,
@@ -31,18 +31,18 @@ from .model import (
 __all__ = [
     "MISSING_DATA",
     "THRESHOLD_TOLERANCE",
+    "AlleleProbabilities",
     "Backward",
     "CompressedMatrix",
     "Forward",
     "Index",
     "LibraryError",
     "MatchImpossible",
-    "MatchingManager",
+    "PathSampler",
     "SampledPath",
-    "Sampler",
-    "Sweep",
     "Viterbi",
-    "ViterbiMatch",
+    "ViterbiManager",
+    "ViterbiPath",
     "__version__",
     "mismatch_odds",
     "mismatch_probability",

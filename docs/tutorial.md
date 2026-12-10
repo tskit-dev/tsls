@@ -96,7 +96,7 @@ for left, right, parent in zip(match.left, match.right, match.parent):
     print(f"[{left:.0f}, {right:.0f}) is copied from node {parent}")
 ```
 
-The result is a {class}`tsls.ViterbiMatch`. Its segments are listed **from
+The result is a {class}`tsls.ViterbiPath`. Its segments are listed **from
 right to left** along the sequence. There are two segments, as we expect,
 but two things differ from how we made the haplotype.
 
@@ -180,7 +180,7 @@ like this one. For a large one, pass it the nodes that you need.
 
 What is often wanted is a sum over nodes: the probability that a site was
 copied from a node with each allele, which is what imputing a missing
-allele needs. A {class}`tsls.Sweep` returns these sums without storing
+allele needs. A {class}`tsls.AlleleProbabilities` returns these sums without storing
 either matrix, so it is practical for a large tree sequence. It does
 little work at the sites where the haplotype is {data}`tsls.MISSING_DATA`,
 and so is fast for a haplotype with alleles at few of its sites:
@@ -188,8 +188,8 @@ and so is fast for a haplotype with alleles at few of its sites:
 ```{code-cell}
 sparse = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
 sparse[::10] = h[::10]
-sweep = tsls.Sweep(index)
-Q, normalisation_factor = sweep.run(sparse, 1e-3, 1e-3)
+allele_probabilities = tsls.AlleleProbabilities(index)
+Q, normalisation_factor = allele_probabilities.run(sparse, 1e-3, 1e-3)
 print(Q.shape)
 print(np.round(Q[:5], 3))
 print(np.sum(np.log(normalisation_factor)))
@@ -224,7 +224,7 @@ alleles of a site that has fewer than the others.
 ## Matching many haplotypes
 
 A {class}`tsls.Viterbi` runs one match at a time. To match many haplotypes
-in several threads, use a {class}`tsls.MatchingManager`, which gives each
+in several threads, use a {class}`tsls.ViterbiManager`, which gives each
 match a Viterbi of its own for the index. Here we match four haplotypes that
 each switch between two samples chosen at random:
 
@@ -245,7 +245,7 @@ def run_match(viterbi, item):
     return j, viterbi.run(h, 1e-3, 1e-3, seed=seeds[j])
 
 
-with tsls.MatchingManager(index, num_threads=2) as manager:
+with tsls.ViterbiManager(index, num_threads=2) as manager:
     matches = dict(manager.run(run_match, enumerate(haplotypes)))
 
 for j in sorted(matches):
@@ -272,11 +272,11 @@ that path can move.
 
 ## Drawing posterior copying paths
 
-Use a {class}`tsls.Sampler` to draw a copying path in proportion to its
+Use a {class}`tsls.PathSampler` to draw a copying path in proportion to its
 weight for the observed haplotype. Supply a seed to reproduce the draw.
 
 ```{code-cell}
-draw = tsls.Sampler(index).run(haplotypes[0], 1e-3, 1e-3, seed=42)
+draw = tsls.PathSampler(index).run(haplotypes[0], 1e-3, 1e-3, seed=42)
 print(draw.parent[::-1], draw.log_likelihood)
 ```
 

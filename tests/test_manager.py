@@ -1,5 +1,5 @@
 """
-Tests for tsls.MatchingManager, which runs matches in worker threads with
+Tests for tsls.ViterbiManager, which runs matches in worker threads with
 a Viterbi for each match that is running.
 """
 
@@ -75,7 +75,7 @@ def worker_threads():
 
 def two_tree_manager(num_threads):
     index = tsls.Index(two_tree_ts(), alleles=ALLELES)
-    return tsls.MatchingManager(index, num_threads=num_threads)
+    return tsls.ViterbiManager(index, num_threads=num_threads)
 
 
 def max_pending(num_threads):
@@ -107,7 +107,7 @@ class TestResults:
         ts = EXAMPLES[name]()
         index = tsls.Index(ts, alleles=ALLELES)
         work = viterbi_work(ts)
-        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+        with tsls.ViterbiManager(index, num_threads=num_threads) as manager:
             matches = run_all(manager, run_viterbi, work)
         for item, match in zip(work, matches):
             _, expected = run_viterbi(tsls.Viterbi(index), item)
@@ -123,7 +123,7 @@ class TestResults:
             key, h, rho, mu, _ = item
             return key, viterbi.run_matrix(h, rho, mu)
 
-        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+        with tsls.ViterbiManager(index, num_threads=num_threads) as manager:
             matches = run_all(manager, run_match, work)
         for item, match in zip(work, matches):
             _, expected = run_match(tsls.Viterbi(index), item)
@@ -134,7 +134,7 @@ class TestResults:
 
     def test_function_returns_none(self, num_threads):
         index = tsls.Index(single_tree_ts())
-        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+        with tsls.ViterbiManager(index, num_threads=num_threads) as manager:
             results = list(manager.run(lambda viterbi, item: None, range(10)))
         assert results == [None] * 10
 
@@ -157,7 +157,7 @@ class TestViterbis:
             assert viterbi.index is index
             return item[0], viterbi
 
-        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+        with tsls.ViterbiManager(index, num_threads=num_threads) as manager:
             assert manager.index is index
             assert manager.num_threads == num_threads
             assert manager.total_memory == 0
@@ -198,7 +198,7 @@ class TestViterbis:
                 viterbi.run(impossible, 0, 0)
             return run_viterbi(viterbi, item)
 
-        with tsls.MatchingManager(index, num_threads=num_threads) as manager:
+        with tsls.ViterbiManager(index, num_threads=num_threads) as manager:
             matches = run_all(manager, run_match, work)
         viterbi = tsls.Viterbi(index)
         for item, match in zip(work, matches):
@@ -417,7 +417,7 @@ class TestMemoryLimit:
     @pytest.mark.parametrize("memory_limit", [None, 2**40])
     def test_memory_is_kept_under_limit(self, large_example, memory_limit):
         index, work, expected, _, grown = large_example
-        with tsls.MatchingManager(index, memory_limit=memory_limit) as manager:
+        with tsls.ViterbiManager(index, memory_limit=memory_limit) as manager:
             assert manager.memory_limit == memory_limit
             for _ in range(2):
                 check_matches(run_all(manager, run_viterbi, work), expected)
@@ -434,7 +434,7 @@ class TestMemoryLimit:
             memory.append(viterbi.total_memory)
             return run_viterbi(viterbi, item)
 
-        with tsls.MatchingManager(index, memory_limit=memory_limit) as manager:
+        with tsls.ViterbiManager(index, memory_limit=memory_limit) as manager:
             check_matches(run_all(manager, run_match, work), expected)
             assert memory == [baseline] * len(work)
             assert manager.total_memory == baseline
@@ -443,7 +443,7 @@ class TestMemoryLimit:
         # Memory kept by a run is released by the next match that starts
         # over the limit.
         index, work, expected, baseline, grown = large_example
-        with tsls.MatchingManager(index, memory_limit=2**40) as manager:
+        with tsls.ViterbiManager(index, memory_limit=2**40) as manager:
             check_matches(run_all(manager, run_viterbi, work), expected)
             assert manager.total_memory == grown
             manager.memory_limit = 0
@@ -471,7 +471,7 @@ class TestMemoryLimit:
                 with lock:
                     num_running -= 1
 
-        with tsls.MatchingManager(
+        with tsls.ViterbiManager(
             index, num_threads=num_threads, memory_limit=memory_limit
         ) as manager:
             matches = run_all(manager, run_match, repeated(work, 3))
@@ -488,7 +488,7 @@ class TestMemoryLimit:
         num_threads = 4
         memory_limit = int(blocks * grown)
         assert memory_limit > num_threads * baseline
-        with tsls.MatchingManager(
+        with tsls.ViterbiManager(
             index, num_threads=num_threads, memory_limit=memory_limit
         ) as manager:
             for _ in range(2):
@@ -506,7 +506,7 @@ class TestMemoryLimit:
                 raise KeyError("item 3")
             return run_viterbi(viterbi, item)
 
-        with tsls.MatchingManager(index, num_threads=4, memory_limit=0) as manager:
+        with tsls.ViterbiManager(index, num_threads=4, memory_limit=0) as manager:
             with pytest.raises(KeyError, match="item 3"):
                 list(manager.run(run_match, repeated(work, 3)))
             assert manager._num_running == 0
@@ -525,7 +525,7 @@ class TestMemoryLimit:
             ended.append(item[0])
             return result
 
-        with tsls.MatchingManager(
+        with tsls.ViterbiManager(
             index, num_threads=num_threads, memory_limit=0
         ) as manager:
             results = manager.run(run_match, repeated(work, 3))
@@ -541,19 +541,19 @@ class TestBadArguments:
         # A tskit tree sequence is not accepted, as an Index would be made
         # from it for each Viterbi.
         with pytest.raises(TypeError, match=r"tsls\.Index"):
-            tsls.MatchingManager(two_tree_ts())
+            tsls.ViterbiManager(two_tree_ts())
 
     def test_num_threads(self):
         index = tsls.Index(two_tree_ts())
         with pytest.raises(ValueError, match="num_threads"):
-            tsls.MatchingManager(index, num_threads=-1)
+            tsls.ViterbiManager(index, num_threads=-1)
 
     def test_memory_limit(self):
         index = tsls.Index(two_tree_ts())
         with pytest.raises(ValueError, match="memory_limit"):
-            tsls.MatchingManager(index, memory_limit=-1)
+            tsls.ViterbiManager(index, memory_limit=-1)
 
     def test_keyword_only(self):
         index = tsls.Index(two_tree_ts())
         with pytest.raises(TypeError):
-            tsls.MatchingManager(index, 4)
+            tsls.ViterbiManager(index, 4)

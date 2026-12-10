@@ -1,5 +1,5 @@
 """
-Tests for the allele probabilities of tsls.Sweep, against those from the
+Tests for the allele probabilities of tsls.AlleleProbabilities, against those from the
 matrices of tsls (posterior.py) and from the dense matrices, and for
 imputation with them.
 """
@@ -21,7 +21,7 @@ def check(ts, h, *, recombination=1e-2, mismatch=1e-2, alleles=None):
     backward = tsls.Backward(index).run(
         h, recombination, mismatch, forward.normalisation_factor
     )
-    Q, factor = tsls.Sweep(index).run(h, recombination, mismatch)
+    Q, factor = tsls.AlleleProbabilities(index).run(h, recombination, mismatch)
     np.testing.assert_allclose(factor, forward.normalisation_factor, rtol=1e-9)
     np.testing.assert_allclose(np.sum(Q, axis=1), 1, rtol=1e-9)
     expected, _ = posterior.allele_probabilities(arrays, forward, backward)
@@ -216,7 +216,7 @@ class TestScaling:
         ts = simulate(2, model=msprime.BinaryMutationModel())
         h = mosaic(ts, 2, noise=0.2)
         with pytest.raises(tsls.MatchImpossible):
-            tsls.Sweep(tsls.Index(ts)).run(h, 0.0, 0.0)
+            tsls.AlleleProbabilities(tsls.Index(ts)).run(h, 0.0, 0.0)
 
 
 class TestImpute:

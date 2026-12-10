@@ -14,9 +14,9 @@
 .. autoclass:: tsls.Viterbi(index, *, model="all_nodes")
     :members: run, run_matrix
 
-.. autoclass:: tsls.ViterbiMatch
+.. autoclass:: tsls.ViterbiPath
 
-.. autoclass:: tsls.Sampler(index, *, model="all_nodes")
+.. autoclass:: tsls.PathSampler(index, *, model="all_nodes")
     :members: run
 
 .. autoclass:: tsls.SampledPath
@@ -27,10 +27,10 @@
 .. autoclass:: tsls.Backward(index, *, model="all_nodes")
     :members: run
 
-.. autoclass:: tsls.Sweep(index, *, model="all_nodes")
+.. autoclass:: tsls.AlleleProbabilities(index, *, model="all_nodes")
     :members: run
 
-.. autoclass:: tsls.MatchingManager
+.. autoclass:: tsls.ViterbiManager
     :members: run, close
 
 .. py:data:: MISSING_DATA

@@ -175,7 +175,7 @@ def make_matcher(ts, mu, rho, *, weight_by_n=True, index=None):
 def viterbi(am, ts, h):
     """
     Return the (path, match) tuple, where path[j] is the node copied at
-    site j and match is the tsls.ViterbiMatch.
+    site j and match is the tsls.ViterbiPath.
     """
     match = am.viterbi.run(h.astype(np.int8), am.recombination, am.mismatch)
     index = np.argsort(match.left)

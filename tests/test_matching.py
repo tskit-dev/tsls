@@ -275,8 +275,8 @@ def queries(ts, A, present):
     return [np.asarray(h, dtype=np.int8) for h in H]
 
 
-# The classes that take extended_checks, which Sweep does not
-ALGORITHMS = [tsls.Viterbi, tsls.Forward, tsls.Backward, tsls.Sampler]
+# The classes that take extended_checks, which AlleleProbabilities does not
+ALGORITHMS = [tsls.Viterbi, tsls.Forward, tsls.Backward, tsls.PathSampler]
 
 
 def make_matcher(ts):
@@ -287,18 +287,18 @@ def make_forward(ts):
     return tsls.Forward(tsls.Index(ts, alleles=ALLELES), extended_checks=True)
 
 
-def make_sweep(ts):
-    return tsls.Sweep(tsls.Index(ts, alleles=ALLELES))
+def make_allele_probabilities(ts):
+    return tsls.AlleleProbabilities(tsls.Index(ts, alleles=ALLELES))
 
 
 def check_allele_probabilities(index, h, rho, mu, A, F, B, c, *, rtol=1e-12):
     """
-    Check the allele probabilities and normalisation factors of a Sweep for
+    Check the results of an AlleleProbabilities for
     the haplotype against the forward and backward values F and B and the
     normalisation factors c of the reference: the probability of an allele at
     a site is the sum of F * B over the nodes that have it.
     """
-    Q, norm = tsls.Sweep(index).run(h, rho, mu)
+    Q, norm = tsls.AlleleProbabilities(index).run(h, rho, mu)
     num_alleles = int(np.max(index.num_alleles))
     assert Q.dtype == np.float64
     assert Q.shape == (len(A), num_alleles)
@@ -314,7 +314,7 @@ def check_allele_probabilities(index, h, rho, mu, A, F, B, c, *, rtol=1e-12):
 
 def assert_matches_equal(match1, match2):
     """
-    Check that two ViterbiMatches have the same path and matched haplotype.
+    Check that two ViterbiPaths have the same path and matched haplotype.
     """
     for attr in [
         "left",
@@ -346,7 +346,7 @@ def path_by_site(ts, left, right, parent, start=0, end=None):
 
 def check_breakpoint_ranges(ts, match, args, start=0, *, forced=False):
     """
-    Check the left_min and left_max of the ViterbiMatch against the
+    Check the left_min and left_max of the ViterbiPath against the
     reference and return the number of breakpoints that can move, where
     args are the arguments of the reference from A to n for the sites
     matched, the first of which is start, and forced is the reference's
@@ -1002,7 +1002,7 @@ class TestInterface:
         with pytest.raises(TypeError):
             cls()
 
-    @pytest.mark.parametrize("cls", [*ALGORITHMS, tsls.Sweep])
+    @pytest.mark.parametrize("cls", [*ALGORITHMS, tsls.AlleleProbabilities])
     @pytest.mark.parametrize(
         "name",
         [
@@ -1022,7 +1022,7 @@ class TestInterface:
         with pytest.raises(TypeError, match=name):
             cls(index, **{name: 1})
 
-    @pytest.mark.parametrize("cls", [*ALGORITHMS, tsls.Sweep])
+    @pytest.mark.parametrize("cls", [*ALGORITHMS, tsls.AlleleProbabilities])
     def test_options_are_keyword_only(self, cls):
         index = tsls.Index(two_tree_ts())
         with pytest.raises(TypeError):
@@ -2537,9 +2537,9 @@ def check_allele_probabilities_against_reference(ts, h, rho, mu, alleles=ALLELES
     return check_allele_probabilities(index, h, rho, mu, A, F, B, c, rtol=1e-9)
 
 
-class TestSweep:
+class TestAlleleProbabilities:
     """
-    Sweep.run for haplotypes that are mostly missing, as
+    AlleleProbabilities.run for haplotypes that are mostly missing, as
     when imputing: the sites with no allele are not passes over the nodes.
     The tests against the reference implementation above check it for
     haplotypes with alleles at most of their sites.
@@ -2548,13 +2548,13 @@ class TestSweep:
     def test_index(self):
         ts = two_tree_ts()
         index = tsls.Index(ts)
-        sweep = tsls.Sweep(index)
-        assert sweep.index is index
+        allele_probabilities = tsls.AlleleProbabilities(index)
+        assert allele_probabilities.index is index
         for bad_index in [ts, None, _tsls.Index(_hmm_tables(ts))]:
             with pytest.raises(TypeError, match="index must be a tsls.Index"):
-                tsls.Sweep(bad_index)
+                tsls.AlleleProbabilities(bad_index)
         with pytest.raises(TypeError):
-            tsls.Sweep(index, extended_checks=True)
+            tsls.AlleleProbabilities(index, extended_checks=True)
 
     @pytest.mark.parametrize(("rho", "mu"), PARAMS)
     def test_examples(self, example, rho, mu):
@@ -2607,9 +2607,9 @@ class TestSweep:
         ts = single_tree_ts()
         A, present, _ = reference.node_states(ts, ALLELES)
         assert np.all(present)
-        sweep = make_sweep(ts)
+        allele_probabilities = make_allele_probabilities(ts)
         h = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
-        Q, norm = sweep.run(h, 0.1, 0.01)
+        Q, norm = allele_probabilities.run(h, 0.1, 0.01)
         for allele in range(len(ALLELES)):
             np.testing.assert_allclose(
                 Q[:, allele], np.mean(A == allele, axis=1), atol=1e-12
@@ -2621,64 +2621,66 @@ class TestSweep:
         # allele of the haplotype
         ts = two_tree_ts()
         A, present, _ = reference.node_states(ts, ALLELES)
-        sweep = make_sweep(ts)
+        allele_probabilities = make_allele_probabilities(ts)
         for h in queries(ts, A, present)[:3]:
-            Q, _ = sweep.run(h, 0.01, 1e-6)
+            Q, _ = allele_probabilities.run(h, 0.01, 1e-6)
             assert np.all(Q[np.arange(ts.num_sites), h] > 0.999)
 
     def test_log_likelihood(self, example):
         ts, A, present, _ = example
-        sweep = make_sweep(ts)
-        forward = tsls.Forward(sweep.index)
+        allele_probabilities = make_allele_probabilities(ts)
+        forward = tsls.Forward(allele_probabilities.index)
         for h in mostly_missing(queries(ts, A, present)[:2], 2, [0, 0.8]):
-            _, norm = sweep.run(h, 0.02, 0.01)
+            _, norm = allele_probabilities.run(h, 0.02, 0.01)
             log_likelihood = forward.run(h, 0.02, 0.01).log_likelihood
             assert np.sum(np.log(norm)) == pytest.approx(log_likelihood)
 
     def test_repeated_runs(self):
         # A run leaves nothing for the runs after it but its working
-        # memory: a Sweep gives the same results as a new Sweep for each
+        # memory: an object gives the same results as a new one for each
         ts = wright_fisher_ts(5, num_trees_hint=12)
         A, present, _ = reference.node_states(ts, ALLELES)
-        sweep = make_sweep(ts)
+        allele_probabilities = make_allele_probabilities(ts)
         H = mostly_missing(noisy_queries(ts, A, present, 5)[:3], 5)
         parameters = rate_parameters(ts.num_sites)
         for j, h in enumerate(H + H[::-1]):
             rho, mu, _ = parameters[j % len(parameters)]
-            result = sweep.run(h, rho, mu)
-            expected = tsls.Sweep(sweep.index).run(h, rho, mu)
+            result = allele_probabilities.run(h, rho, mu)
+            expected = tsls.AlleleProbabilities(allele_probabilities.index).run(
+                h, rho, mu
+            )
             for x, y in zip(result, expected):
                 np.testing.assert_array_equal(x, y)
 
     def test_scalar_rates(self):
         ts = two_tree_ts()
         A, present, _ = reference.node_states(ts, ALLELES)
-        sweep = make_sweep(ts)
+        allele_probabilities = make_allele_probabilities(ts)
         rho_a = np.full(ts.num_sites, 0.02)
         mu_a = np.full(ts.num_sites, 0.01)
         for rho, mu in [(0.02, 0.01), (rho_a, 0.01), (0.02, mu_a)]:
             for h in queries(ts, A, present):
                 for x, y in zip(
-                    sweep.run(h, rho_a, mu_a),
-                    sweep.run(h, rho, mu),
+                    allele_probabilities.run(h, rho_a, mu_a),
+                    allele_probabilities.run(h, rho, mu),
                 ):
                     np.testing.assert_array_equal(x, y)
 
     def test_threads(self):
-        # Sweeps in different threads share an Index
+        # Objects in different threads share an Index
         ts = wright_fisher_ts(6, num_trees_hint=12)
         A, present, _ = reference.node_states(ts, ALLELES)
         index = tsls.Index(ts, alleles=ALLELES)
         H = mostly_missing(noisy_queries(ts, A, present, 6), 6)
-        sweep = tsls.Sweep(index)
-        expected = [sweep.run(h, 0.02, 0.01) for h in H]
+        allele_probabilities = tsls.AlleleProbabilities(index)
+        expected = [allele_probabilities.run(h, 0.02, 0.01) for h in H]
 
         def run(k):
-            sweep = tsls.Sweep(index)
+            allele_probabilities = tsls.AlleleProbabilities(index)
             results = []
             for j in range(4 * len(H)):
                 h = H[(j + k) % len(H)]
-                results.append(sweep.run(h, 0.02, 0.01))
+                results.append(allele_probabilities.run(h, 0.02, 0.01))
             return results
 
         with concurrent.futures.ThreadPoolExecutor(4) as executor:
@@ -2691,27 +2693,27 @@ class TestSweep:
     def test_match_impossible(self):
         # No node has "-" at the first site, and there is no mismatch
         ts = two_tree_ts()
-        sweep = make_sweep(ts)
+        allele_probabilities = make_allele_probabilities(ts)
         h = np.full(ts.num_sites, tsls.MISSING_DATA, dtype=np.int8)
         h[0] = ALLELES.index("-")
         with pytest.raises(tsls.MatchImpossible):
-            sweep.run(h, 0.01, 0)
-        Q, _ = sweep.run(h, 0.01, 0.01)
+            allele_probabilities.run(h, 0.01, 0)
+        Q, _ = allele_probabilities.run(h, 0.01, 0.01)
         np.testing.assert_allclose(np.sum(Q, axis=1), 1)
 
     def test_bad_haplotype(self):
         ts = two_tree_ts()
-        sweep = make_sweep(ts)
+        allele_probabilities = make_allele_probabilities(ts)
         h = np.zeros(ts.num_sites, dtype=np.int8)
         with pytest.raises(ValueError, match="haplotype"):
-            sweep.run(h[:-1], 0.01, 0.01)
+            allele_probabilities.run(h[:-1], 0.01, 0.01)
         h[1] = len(ALLELES)
         with pytest.raises(ValueError, match="Haplotype allele"):
-            sweep.run(h, 0.01, 0.01)
+            allele_probabilities.run(h, 0.01, 0.01)
 
     def test_no_sites(self):
-        sweep = tsls.Sweep(tsls.Index(no_sites_ts()))
-        Q, norm = sweep.run(np.zeros(0, dtype=np.int8), 0.01, 0.01)
+        allele_probabilities = tsls.AlleleProbabilities(tsls.Index(no_sites_ts()))
+        Q, norm = allele_probabilities.run(np.zeros(0, dtype=np.int8), 0.01, 0.01)
         assert Q.shape == (0, 0)
         assert norm.shape == (0,)
 
@@ -2748,7 +2750,7 @@ def test_viterbi_defaults():
     assert np.all(match.matched_haplotype != tsls.MISSING_DATA)
 
 
-def test_viterbi_match():
+def test_viterbi_path():
     ts = two_tree_ts()
     m = ts.num_sites
     A, _, _ = reference.node_states(ts, ALLELES)
@@ -2756,7 +2758,7 @@ def test_viterbi_match():
     # Copy node 4 (only in the left tree) then node 7 (only in the right)
     h = np.concatenate([A[:3, 4], A[3:, 7]])
     match = viterbi.run(h, 1e-2, 1e-3)
-    assert isinstance(match, tsls.ViterbiMatch)
+    assert isinstance(match, tsls.ViterbiPath)
     assert len(match.left) == len(match.right) == len(match.parent) == 2
     assert match.left.dtype == np.float64
     assert match.right.dtype == np.float64
@@ -2770,7 +2772,7 @@ def test_viterbi_match():
     assert match.matrix is None
 
     match = viterbi.run_matrix(h, 1e-2, 1e-3, 1, m - 1)
-    assert isinstance(match, tsls.ViterbiMatch)
+    assert isinstance(match, tsls.ViterbiPath)
     assert (match.start, match.end) == (1, m - 1)
     assert isinstance(match.matrix, tsls.CompressedMatrix)
     assert match.matrix.num_sites == m
@@ -2788,7 +2790,7 @@ STATISTICS = [
 ]
 
 
-def test_viterbi_match_statistics():
+def test_viterbi_path_statistics():
     ts = wright_fisher_ts(1, num_trees_hint=0)
     A, present, _ = reference.node_states(ts, ALLELES)
     m = ts.num_sites
@@ -3022,7 +3024,7 @@ def test_posterior_draws(model):
     # group is a singleton. Replay *every* decision, including the invisible
     # recombinations that draw the current node again.
     ts = leaves_ts([[1] * 7])
-    sampler = tsls.Sampler(tsls.Index(ts), model=model)
+    sampler = tsls.PathSampler(tsls.Index(ts), model=model)
     h = np.array([1, 0, -1, 1, 0, 0, 1], dtype=np.int8)
     rho = np.array([0.13, 0, 0.72, 1, 0.002, 0.999, 0.03])
     mu = np.linspace(0.1, 0.3, len(h))
@@ -3057,7 +3059,7 @@ def test_posterior_draws(model):
 @pytest.mark.parametrize("model", reference.MODELS)
 def test_posterior_windows_and_leavers(example, model):
     ts, A, present, continuous = example
-    sampler = tsls.Sampler(tsls.Index(ts, alleles=ALLELES), model=model)
+    sampler = tsls.PathSampler(tsls.Index(ts, alleles=ALLELES), model=model)
     h = A[:, 0].copy()
     h[::3] = -1
     m = len(h)
@@ -3128,7 +3130,7 @@ def test_posterior_whole_path_distribution(model):
         [[0, 1, 0], [1, 0, 1], [0, 0, 0], [0, 0, 1]],
         edges=[(0, 3, 0, 1), (0, 0.5, 0, 2), (1, 3, 0, 2), (0, 0.5, 0, 3), (1, 3, 0, 4)],
     )
-    sampler = tsls.Sampler(tsls.Index(ts), model=model)
+    sampler = tsls.PathSampler(tsls.Index(ts), model=model)
     h = [1, 0, 1]
     rho = [0.2, 0.4, 0.45]
     mu = [0.3, 0.25, 0.3]
@@ -3165,7 +3167,7 @@ def test_posterior_whole_path_distribution(model):
 def test_posterior_group_mass(model):
     # Three of the four nodes form one connected group with the root.
     ts = leaves_ts([[0], [0], [1]])
-    sampler = tsls.Sampler(tsls.Index(ts), model=model)
+    sampler = tsls.PathSampler(tsls.Index(ts), model=model)
     parents = [sampler.run([0], 0, 0.25, seed=i).parent[0] for i in range(1500)]
     np.testing.assert_allclose(
         np.bincount(parents) / 1500, [0.3, 0.3, 0.3, 0.1], atol=0.025
@@ -3174,14 +3176,14 @@ def test_posterior_group_mass(model):
 
 def test_posterior_zero_recombination():
     ts = leaves_ts([[1] * 6])
-    sampler = tsls.Sampler(tsls.Index(ts))
+    sampler = tsls.PathSampler(tsls.Index(ts))
     for seed in range(100):
         path = sampler.run([1] * 6, 0, 1e-15, seed=seed)
         assert list(path.parent) == [1]
 
 
 def test_posterior_impossible_emissions():
-    sampler = tsls.Sampler(tsls.Index(leaves_ts([[1, 1]])))
+    sampler = tsls.PathSampler(tsls.Index(leaves_ts([[1, 1]])))
     # Without a switch or a mismatch, neither node can emit this query.
     with pytest.raises(
         tsls.MatchImpossible, match="No copying path has positive weight"
@@ -3193,7 +3195,7 @@ def test_posterior_impossible_emissions():
 @pytest.mark.parametrize("model", reference.MODELS)
 def test_posterior_forced_switch_at_zero_rate(model):
     ts = gap_ts()
-    sampler = tsls.Sampler(tsls.Index(ts, alleles=ALLELES), model=model)
+    sampler = tsls.PathSampler(tsls.Index(ts, alleles=ALLELES), model=model)
     A, _, _ = reference.node_states(ts, ALLELES)
     h = A[:, 3]
     # Node 3 is the only source that can disappear and still emit the
@@ -3213,7 +3215,7 @@ def test_posterior_recovers_tiny_prefix():
     # With no recombination, the two constant paths are equally probable.
     # Halfway through the observations their odds are below binary64 range.
     m, mu = 40, 1e-20
-    sampler = tsls.Sampler(tsls.Index(leaves_ts([[1] * m])))
+    sampler = tsls.PathSampler(tsls.Index(leaves_ts([[1] * m])))
     h = [0] * (m // 2) + [1] * (m // 2)
     counts = np.zeros(2, dtype=int)
     for seed in range(500):
@@ -3229,7 +3231,7 @@ def test_posterior_recovers_tiny_prefix():
 def test_posterior_subnormal_recombination():
     # Only one path can emit these observations. Its transition weight
     # rho/2 rounds to zero in probability space.
-    sampler = tsls.Sampler(tsls.Index(leaves_ts([[1, 1]])))
+    sampler = tsls.PathSampler(tsls.Index(leaves_ts([[1, 1]])))
     rho = np.nextafter(0.0, 1.0)
     sample = sampler.run([0, 1], rho, 0, seed=42)
     np.testing.assert_array_equal(sample.parent, [1, 0])

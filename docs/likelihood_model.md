@@ -17,8 +17,8 @@ to the same node after a gap in its presence requires a recombination.
 There are three models, which differ in the nodes that a recombination
 chooses among, and in what becomes of a node that leaves the tree. The
 `model` of each algorithm's class ({class}`tsls.Viterbi`,
-{class}`tsls.Sampler`, {class}`tsls.Forward`, {class}`tsls.Backward` and
-{class}`tsls.Sweep`) and of a {class}`tsls.MatchingManager` chooses one. For $u$ at the previous site
+{class}`tsls.PathSampler`, {class}`tsls.Forward`, {class}`tsls.Backward` and
+{class}`tsls.AlleleProbabilities`) and of a {class}`tsls.ViterbiManager` chooses one. For $u$ at the previous site
 and $v\in S_j$, the transition weight $T_j(u,v)$ is:
 
 | `model` | $u$ in every tree between the sites | otherwise | start |
@@ -130,7 +130,7 @@ $10^{-12}$, or by that fraction of the smaller of them if it is more than
 one. Weights that should be equal are products of different terms when
 the rates differ between the sites, and are then equal only up to
 rounding. This is the test behind `left_min` and `left_max` of a
-{class}`tsls.ViterbiMatch`.
+{class}`tsls.ViterbiPath`.
 
 Forward sums the path weights. Its log likelihood is the sum of the logs
 of its per-site normalisation factors. For a fully observed haplotype in
@@ -213,7 +213,7 @@ reproduces the path. Changing methods, `sparse_min_sites`, or
 (sec_posterior_paths)=
 ## Posterior path sampling
 
-{meth}`tsls.Sampler.run` draws each path with probability equal to its
+{meth}`tsls.PathSampler.run` draws each path with probability equal to its
 weight divided by the sum of all path weights in the window. This conditions
 on the observed haplotype and, in `all_nodes` and `tree_nodes`, on survival
 through the window. At the last site it draws a node in proportion to its
