@@ -252,6 +252,9 @@ typedef struct {
      * traceback. */
     bool sample_ties;
     uint64_t seed;
+    /* Choose the tree medoid among tied nodes, then the smallest ID. Mutually
+     * exclusive with sample_ties. */
+    bool use_medoid;
 } tsls_viterbi_options_t;
 
 /* A sampled copying node and the site of the last recombination on its
@@ -376,7 +379,7 @@ typedef struct {
     int ceiling_stack_size;
     /* The changes at the current site, for its traceback delta */
     tsls_recorder_t recorder;
-    /* The child lists of the traceback's tree, for a seeded traceback: a
+    /* The child lists of the traceback's tree, for tie resolution: a
      * view of first_child, subtree_end and preorder_node, which the
      * numbering has finished with by then */
     tsls_children_t children;

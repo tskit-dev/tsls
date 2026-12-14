@@ -544,6 +544,7 @@ class Viterbi(_tsls.Viterbi):
         prune_threshold=None,
         sparse_min_sites=None,
         seed=None,
+        tie_break=None,
     ):
         """
         Run the Viterbi algorithm on a haplotype over the sites
@@ -569,6 +570,12 @@ class Viterbi(_tsls.Viterbi):
             numbered. A tree is numbered if it has at least this many
             sites to match, so 1 numbers every tree, and a number larger
             than the number of sites numbers none. The default is 16.
+        :param str tie_break: With ``"medoid"``, minimise the sum of tree distances
+            to the other tied nodes at the endpoint and each predecessor
+            choice. Count edges through the virtual root for separate trees.
+            Equal sums favour the smallest node ID.
+            The default, ``None``, keeps the usual traceback. Only one of
+            ``seed`` and ``tie_break`` can be set.
         :param int seed: The default, ``None``, gives a deterministic path.
             With an unsigned 64-bit seed, draw uniformly among optimal copying
             nodes at the last site, then among optimal predecessors of each
@@ -584,7 +591,7 @@ class Viterbi(_tsls.Viterbi):
         """
         if end is None:
             end = self.index.ts.num_sites
-        options = {"seed": seed}
+        options = {"seed": seed, "tie_break": tie_break}
         if prune_threshold is not None:
             options["prune_threshold"] = prune_threshold
         if sparse_min_sites is not None:
@@ -609,6 +616,7 @@ class Viterbi(_tsls.Viterbi):
         *,
         prune_threshold=None,
         seed=None,
+        tie_break=None,
     ):
         """
         Run the Viterbi algorithm as :meth:`run` does, and also return
@@ -623,6 +631,7 @@ class Viterbi(_tsls.Viterbi):
             number of sites.
         :param float prune_threshold: As for :meth:`run`.
         :param int seed: As for :meth:`run`.
+        :param str tie_break: As for :meth:`run`.
         :return: A named tuple ``(path, matrix)``: the :class:`tsls.Path`
             that :meth:`run` returns, and the :class:`tsls.CompressedMatrix`
             of the values stored in the traceback.
@@ -630,7 +639,7 @@ class Viterbi(_tsls.Viterbi):
         """
         if end is None:
             end = self.index.ts.num_sites
-        options = {"seed": seed}
+        options = {"seed": seed, "tie_break": tie_break}
         if prune_threshold is not None:
             options["prune_threshold"] = prune_threshold
         result = super().run_matrix(
@@ -905,6 +914,7 @@ def viterbi(
     model="all_nodes",
     prune_threshold=None,
     seed=None,
+    tie_break=None,
 ):
     """
     Run the Viterbi algorithm on a haplotype against a tree sequence, over
@@ -930,6 +940,7 @@ def viterbi(
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
     :param float prune_threshold: As for :meth:`tsls.Viterbi.run`.
     :param int seed: As for :meth:`tsls.Viterbi.run`.
+    :param str tie_break: As for :meth:`tsls.Viterbi.run`.
     :return: The :class:`tsls.Path`, with its ``left_min``, ``left_max``
         and ``stats``.
     :raises tsls.MatchImpossible: If no path has a likelihood above zero.
@@ -942,6 +953,7 @@ def viterbi(
         end,
         prune_threshold=prune_threshold,
         seed=seed,
+        tie_break=tie_break,
     )
 
 
@@ -956,6 +968,7 @@ def viterbi_matrix(
     model="all_nodes",
     prune_threshold=None,
     seed=None,
+    tie_break=None,
 ):
     """
     Run the Viterbi algorithm as :func:`tsls.viterbi` does, and also return
@@ -980,6 +993,7 @@ def viterbi_matrix(
         end,
         prune_threshold=prune_threshold,
         seed=seed,
+        tie_break=tie_break,
     )
 
 

@@ -210,6 +210,37 @@ Repeating a call with the same version, method, inputs, settings and seed
 reproduces the path. Changing methods, `sparse_min_sites`, or
 `prune_threshold` can change the path for that seed.
 
+### Deterministic tree medoid
+
+Set `tie_break="medoid"` to choose a representative of the same tied
+set at each decision. For tied nodes $C$ in the tree at the candidate
+site, choose
+
+$$
+\arg\min_{u \in C} \sum_{v \in C} d(u,v).
+$$
+
+Here $d$ counts edges, joining separate roots through the virtual root
+(one additional edge from each root). An equal sum favours the smallest
+node ID. The medoid minimises expected tree distance to a uniform draw
+from $C$. Its definition uses the topology, including unary nodes.
+Renumbering nodes can change the result when several medoids tie.
+
+The rule acts locally during traceback. It preserves the Viterbi
+objective and makes no claim to minimise prediction error or the
+distance between entire paths. It is mutually exclusive with `seed`.
+At the endpoint use the tree at the last site. When choosing a
+predecessor of a node at $j$, use the tree at $j-1$, even if the
+partition into connected components changes at $j$.
+
+The calculation visits the union of paths from candidates to the
+virtual root. Count candidates in each subtree in a bottom-up pass.
+Moving from a parent into a subtree with $k$ candidates changes the
+sum by $|C|-2k$. A top-down pass therefore gives all the sums relative
+to the virtual root in linear time in the size of this union. This adds
+one 64-bit scratch value per node during traceback.
+
+
 (sec_posterior_paths)=
 ## Posterior path sampling
 

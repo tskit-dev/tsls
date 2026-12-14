@@ -676,10 +676,11 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
     PyObject *matrix = NULL;
     PyObject *statistics = NULL;
     static char *kwlist[] = { "haplotype", "recombination", "mismatch", "start", "end",
-        "prune_threshold", "sparse_min_sites", "seed", NULL };
+        "prune_threshold", "sparse_min_sites", "seed", "tie_break", NULL };
     static char *matrix_kwlist[] = { "haplotype", "recombination", "mismatch", "start",
-        "end", "prune_threshold", "seed", NULL };
+        "end", "prune_threshold", "seed", "tie_break", NULL };
     PyObject *seed = Py_None;
+    PyObject *tie_break = Py_None;
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
@@ -687,7 +688,7 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
     path_arrays_t path = { NULL, NULL, NULL, NULL };
     PyArrayObject *left_min = NULL;
     PyArrayObject *left_max = NULL;
-    tsls_viterbi_options_t options = { 0, false, 0 };
+    tsls_viterbi_options_t options = { 0 };
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
     const tsls_index_t *index;
@@ -700,15 +701,15 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
         goto out;
     }
     if (with_matrix) {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d$O", matrix_kwlist,
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d$OO", matrix_kwlist,
                 &haplotype, &recombination, &mismatch, &start, &end,
-                &options.prune_threshold, &seed)) {
+                &options.prune_threshold, &seed, &tie_break)) {
             goto out;
         }
     } else {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di$O", kwlist, &haplotype,
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di$OO", kwlist, &haplotype,
                 &recombination, &mismatch, &start, &end, &options.prune_threshold,
-                &sparse_min_sites, &seed)) {
+                &sparse_min_sites, &seed, &tie_break)) {
             goto out;
         }
         /* Set for every run, so that it never carries over from the last */
@@ -723,6 +724,18 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
             goto out;
         }
         options.sample_ties = true;
+    }
+    if (tie_break != Py_None) {
+        if (!PyUnicode_Check(tie_break)
+            || PyUnicode_CompareWithASCIIString(tie_break, "medoid") != 0) {
+            PyErr_SetString(PyExc_ValueError, "tie_break must be None or 'medoid'");
+            goto out;
+        }
+        if (options.sample_ties) {
+            PyErr_SetString(PyExc_ValueError, "Cannot specify both seed and tie_break");
+            goto out;
+        }
+        options.use_medoid = true;
     }
     index = self->index->index;
     if (run_inputs_parse(&inputs, index, haplotype, recombination, mismatch) != 0) {

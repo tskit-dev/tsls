@@ -23,6 +23,7 @@ typedef struct {
     double prune_threshold;
     uint64_t seed;
     bool sample_ties;
+    bool use_medoid;
 } params_t;
 
 static int
@@ -31,8 +32,8 @@ viterbi_run(tsls_viterbi_t *viterbi, const params_t *params, tsk_id_t start,
     double *left, double *right, tsk_id_t *parent, double *left_min, double *left_max,
     tsls_compressed_matrix_t *output)
 {
-    tsls_viterbi_options_t options
-        = { params->prune_threshold, params->sample_ties, params->seed };
+    tsls_viterbi_options_t options = { params->prune_threshold, params->sample_ties,
+        params->seed, params->use_medoid };
 
     return tsls_viterbi_run(viterbi, h, params->recombination_probability,
         params->mismatch_probability, &options, start, end, match, path_length, left,
@@ -273,7 +274,7 @@ test_forest_matching(void)
     tsk_id_t parent[4];
     size_t path_length, j, k, l;
     double total;
-    params_t params = { rho, mu, 0, 0, false };
+    params_t params = { rho, mu, 0, 0, false, false };
 
     build_forest_ts(&ts, false);
     ret = index_init_acgt(&index, &ts);
@@ -383,7 +384,7 @@ test_bad_inputs(void)
     double left[4], right[4], left_min[4], left_max[4];
     tsk_id_t parent[4];
     size_t path_length;
-    params_t params = { rho, zero_mu, 0, 0, false };
+    params_t params = { rho, zero_mu, 0, 0, false, false };
     params_t bad_params;
     double bad_thresholds[] = { -0.1, 1.1, NAN };
     size_t j;
@@ -467,7 +468,7 @@ verify_params(tsls_viterbi_t *viterbi, tsls_forward_t *forward,
         ret = forward_run(forwards[j], params, h, &fm[j]);
         CU_ASSERT_EQUAL_FATAL(ret, 0);
     }
-    if (params->prune_threshold == 0 && !params->sample_ties) {
+    if (params->prune_threshold == 0 && !params->sample_ties && !params->use_medoid) {
         /* These are the options of a run that is given none */
         ret = tsls_viterbi_run(&fresh, h, params->recombination_probability,
             params->mismatch_probability, NULL, 0, 4, match[1], &path_length[1], left[1],
@@ -507,11 +508,11 @@ test_params_change(void)
     double high_rho[] = { 0.5, 0.5, 0.5, 0.5 };
     double low_mu[] = { 1e-6, 1e-6, 1e-3, 1e-6 };
     params_t params[] = {
-        { rho, mu, 0, 0, false },
-        { high_rho, low_mu, 0, 0, false },
-        { rho, low_mu, 0.5, 0, false },
-        { high_rho, mu, 0.01, 0, false },
-        { rho, mu, 0, 0, false },
+        { rho, mu, 0, 0, false, false },
+        { high_rho, low_mu, 0, 0, false, false },
+        { rho, low_mu, 0.5, 0, false, false },
+        { high_rho, mu, 0.01, 0, false, false },
+        { rho, mu, 0, 0, false, false },
     };
     size_t j;
 
@@ -1476,6 +1477,7 @@ check_viterbi_window(fixture_t *self, const params_t *params, tsk_id_t start,
     tsk_id_t end, const tsls_allele_t *h, int level)
 {
     params_t seeded = *params;
+    params_t medoid = *params;
     tsls_compressed_matrix_t matrix;
     double optimum = 0;
     double value;
@@ -1491,9 +1493,13 @@ check_viterbi_window(fixture_t *self, const params_t *params, tsk_id_t start,
     }
     seeded.seed = (uint64_t) end;
     seeded.sample_ties = true;
+    medoid.use_medoid = true;
     for (j = 0; j < NUM_VITERBI; j++) {
         value
             = check_viterbi_path(self, &self->viterbi[j], &seeded, start, end, h, NULL);
+        CU_ASSERT(level < CHECK_OPTIMAL || is_close(value, optimum));
+        value
+            = check_viterbi_path(self, &self->viterbi[j], &medoid, start, end, h, NULL);
         CU_ASSERT(level < CHECK_OPTIMAL || is_close(value, optimum));
     }
     CU_ASSERT_EQUAL(self->viterbi[VITERBI_DENSE].num_sparse_sites, 0);
@@ -1730,7 +1736,7 @@ test_against_reference(void)
 {
     const double num_trees_hint[] = { 0, 3, 12 };
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
     uint64_t rng;
@@ -1826,7 +1832,7 @@ check_fixture(fixture_t *self, uint64_t seed)
     };
     const tsk_size_t m = self->num_sites;
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     uint64_t rng = seed;
     size_t j;
 
@@ -2010,7 +2016,7 @@ test_many_alleles(void)
     size_t path_length;
     double rho_values[] = { 0.1 };
     double mu_values[] = { 1e-3 };
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsk_size_t j;
 
     for (j = 0; j < TSLS_MAX_ALLELES; j++) {
@@ -2085,7 +2091,7 @@ test_no_sites(void)
     tsls_backward_t backward;
     tsls_allele_probabilities_t allele_probabilities;
     tsls_compressed_matrix_t matrix;
-    params_t params = { rho, mu, 0, 0, false };
+    params_t params = { rho, mu, 0, 0, false, false };
     tsls_allele_t h[1] = { 0 };
     tsls_allele_t match[1];
     double norm[1] = { 1 };
@@ -2154,7 +2160,7 @@ test_bad_arguments(void)
     tsls_backward_t backward;
     tsls_allele_probabilities_t allele_probabilities;
     tsls_compressed_matrix_t matrix;
-    params_t params = { rho, mu, 0, 0, false };
+    params_t params = { rho, mu, 0, 0, false, false };
     const int bad_models[] = { -1, 3, 100 };
     tsls_allele_t h[] = { 1, 0, 0, 0 };
     tsls_allele_t low_h[] = { 1, -2, 0, 0 };
@@ -2263,7 +2269,7 @@ test_match_impossible(void)
     double rho_values[] = { 0.1, 0.1, 0.1, 0.1 };
     double mu_values[] = { 0.01, 0.01, 0.01, 0.01 };
     double norm[] = { 1, 1, 1, 1 };
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[] = { 1, 0, 2, 0 };
     tsls_allele_t missing[] = { 1, TSLS_MISSING_DATA, 2, 0 };
     double Q[4 * REFERENCE_NUM_ALLELES], log_likelihood;
@@ -2452,7 +2458,7 @@ test_best_node_returns(void)
     /* The haplotype of node 3 */
     const tsls_allele_t h_3[] = { 1, 0, 0, 1 };
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[MAX_TEST_SITES];
     viterbi_result_t result;
     fixture_t fixture;
@@ -2563,7 +2569,7 @@ static void
 test_tree_transitions(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     /* The haplotype of k, which leaves the tree before the last site */
     const tsls_allele_t h_k[] = { 0, 0, 0, 0, 3, 0 };
     tsls_allele_t h[MAX_TEST_SITES];
@@ -2702,7 +2708,7 @@ test_breakpoint_ranges(void)
     };
     const tsls_allele_t h[] = { 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1 };
     double rho_values[RANGE_NUM_SITES], mu_values[RANGE_NUM_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     viterbi_result_t result;
     fixture_t fixture;
     uint64_t rng = 1;
@@ -2997,7 +3003,7 @@ test_matrix_block_too_small(void)
     tsls_forward_t forward;
     tsls_backward_t backward;
     tsls_compressed_matrix_t matrix;
-    params_t params = { rho, mu, 0, 0, false };
+    params_t params = { rho, mu, 0, 0, false, false };
     tsls_allele_t h[] = { 0, 0, 0 };
     double norm[] = { 1, 1, 1 };
     viterbi_result_t result;
@@ -3047,7 +3053,7 @@ static void
 test_windows(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
     uint64_t rng = 11;
@@ -3079,7 +3085,7 @@ static void
 test_missing_data(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[MAX_TEST_SITES];
     const double num_trees_hint[] = { 0, 6 };
     viterbi_result_t result;
@@ -3138,7 +3144,7 @@ test_allele_probabilities(void)
     const double extreme[][2]
         = { { 0.9, 0.2 }, { 1e-8, 1e-8 }, { 1, 0.01 }, { 0, 0.01 } };
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[MAX_TEST_SITES];
     double Q[MAX_TEST_SITES * REFERENCE_NUM_ALLELES];
     double other_Q[MAX_TEST_SITES * REFERENCE_NUM_ALLELES];
@@ -3234,7 +3240,7 @@ static void
 test_pruning(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     params_t pruned;
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
@@ -3281,7 +3287,7 @@ static void
 test_statistics(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[MAX_TEST_SITES];
     fixture_t fixture;
     tsls_viterbi_t *sparse = &fixture.viterbi[VITERBI_DEFAULT];
@@ -3338,7 +3344,7 @@ static void
 test_stamp_wraparound(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[MAX_TEST_SITES];
     viterbi_result_t expected, result;
     fixture_t fixture;
@@ -3379,7 +3385,7 @@ static void
 test_traceback_realloc(void)
 {
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[MAX_TEST_SITES];
     viterbi_result_t expected, result;
     fixture_t fixture;
@@ -3417,7 +3423,7 @@ verify_node1_path(tsls_viterbi_t *viterbi, tsk_id_t start, tsk_id_t end)
     double left[4], right[4], left_min[4], left_max[4];
     tsk_id_t parent[4];
     size_t path_length;
-    params_t params = { rho, mu, 0, 0, false };
+    params_t params = { rho, mu, 0, 0, false, false };
 
     ret = viterbi_run(viterbi, &params, start, end, h, match, &path_length, left, right,
         parent, left_min, left_max, NULL);
@@ -3553,7 +3559,7 @@ test_certain_recombination(void)
     const mutation_spec_t mutations[] = { { 1, 1, "C" } };
     const double certain[] = { 1, nextafter(1, 0) };
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     tsls_allele_t h[17];
     fixture_t fixture;
     size_t j;
@@ -3588,7 +3594,7 @@ test_small_recombination(void)
     edge_spec_t edges[2 * (NUM_STAR_NODES - 1)];
     double rho_values[] = { 0, 0 };
     double mu_values[] = { 0, 0 };
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     const tsls_allele_t h[] = { 0, 0 };
     viterbi_result_t result;
     fixture_t fixture;
@@ -3647,7 +3653,7 @@ test_tied_breakpoints(void)
     const mutation_spec_t mutations[] = { { 0, 1, "C" }, { 1, 1, "C" }, { 2, 1, "C" } };
     double rho_values[] = { 0, 0.5, 0.125 };
     double mu_values[] = { 0.001, 1.0 / 6, 0.001 };
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     const tsls_allele_t h[] = { 1, 1, 0 };
     viterbi_result_t result;
     fixture_t fixture;
@@ -3737,7 +3743,7 @@ test_allele_probabilities_precision(void)
     const double small[] = { 1e-30, 1e-18, 1e-12 };
     const double mismatch[] = { 1e-20, 1e-12, 1e-6 };
     double rho_values[MAX_TEST_SITES], mu_values[MAX_TEST_SITES];
-    params_t params = { rho_values, mu_values, 0, 0, false };
+    params_t params = { rho_values, mu_values, 0, 0, false, false };
     fixture_t fixture;
     size_t j;
 

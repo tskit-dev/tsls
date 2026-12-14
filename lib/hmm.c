@@ -3122,12 +3122,18 @@ tsls_viterbi_push_ceiling(tsls_viterbi_t *self, tsk_id_t site, double ceiling)
     return pse;
 }
 
-/* Seeded traceback can stay at equality with the ceiling. Only costs
+static inline bool
+tsls_viterbi_resolve_ties(const tsls_viterbi_t *self)
+{
+    return self->options.sample_ties || self->options.use_medoid;
+}
+
+/* Explicit tie resolution can stay at equality with the ceiling. Only costs
  * strictly above it are interchangeable for the next site. */
 static inline double
 tsls_viterbi_dead_cost(const tsls_viterbi_t *self, double ceiling)
 {
-    return self->options.sample_ties ? nextafter(ceiling, INFINITY) : ceiling;
+    return tsls_viterbi_resolve_ties(self) ? nextafter(ceiling, INFINITY) : ceiling;
 }
 
 /* Process a dense Viterbi site, visiting every node with a value, in costs
@@ -4053,12 +4059,11 @@ tsls_viterbi_undo_traceback_entries(tsls_viterbi_t *self,
     }
 }
 
-/* The child lists of the traceback's tree, which only a seeded traceback
- * keeps, for its draws. */
+/* Children are needed when resolving ties inside compressed regions. */
 static inline tsls_children_t *
 tsls_viterbi_traceback_children(tsls_viterbi_t *self)
 {
-    return self->options.sample_ties ? &self->children : NULL;
+    return tsls_viterbi_resolve_ties(self) ? &self->children : NULL;
 }
 
 /* Returns the cost of emitting state at the site from a node with the
@@ -4096,7 +4101,7 @@ tsls_viterbi_restore_entries(tsls_viterbi_t *self, const tsls_traceback_delta_t 
 {
     int j, pos;
     tsk_id_t u, last;
-    if (self->options.sample_ties) {
+    if (tsls_viterbi_resolve_ties(self)) {
         for (j = start; j < stop; j++) {
             const uint32_t node = delta->entries[j].node;
             u = (tsk_id_t) (node & ~TSLS_DELTA_LISTED);
@@ -4126,13 +4131,70 @@ tsls_viterbi_traceback_cost(const tsls_viterbi_t *self, tsk_id_t u, tsk_id_t sit
     return cost;
 }
 
-/* Draw at the right endpoint or before a possible switch. On input, stay is
+/* Choose the tied candidate minimising the sum of edge distances to all
+ * tied candidates. Join roots through the virtual root. Work and time are
+ * linear in the union of paths from the candidates to the virtual root.
+ * The 64-bit sums are bounded by the square of the number of nodes. */
+static tsk_id_t
+tsls_viterbi_medoid(
+    tsls_viterbi_t *self, const tsk_id_t *candidates, size_t count, int64_t *work)
+{
+    const tsls_node_t *tree = self->state.tree;
+    const tsk_id_t root = (tsk_id_t) self->state.num_nodes;
+    tsk_id_t *order = self->touched;
+    tsk_id_t u, best = candidates[0];
+    size_t i, n = 0, top;
+
+    /* List parents before children, marking each node once. Use the far
+     * end of the same array as a stack for the current unvisited path. */
+    for (i = 0; i < count; i++) {
+        top = self->state.num_nodes;
+        for (u = candidates[i]; u != root && work[u] == 0; u = tree[u].parent) {
+            work[u] = 1;
+            order[--top] = u;
+        }
+        while (top < self->state.num_nodes) {
+            order[n++] = order[top++];
+        }
+    }
+    /* Count candidates in each subtree, including internal candidates. */
+    for (i = 0; i < n; i++) {
+        work[order[i]] = 0;
+    }
+    for (i = 0; i < count; i++) {
+        work[candidates[i]] = 1;
+    }
+    for (i = n; i > 0; i--) {
+        u = order[i - 1];
+        work[tree[u].parent] += work[u];
+    }
+    /* Relative to the parent we move one step closer to each candidate
+     * below u and one step farther from all others. */
+    work[root] = 0;
+    for (i = 0; i < n; i++) {
+        u = order[i];
+        work[u] = work[tree[u].parent] + (int64_t) count - 2 * work[u];
+    }
+    for (i = 1; i < count; i++) {
+        u = candidates[i];
+        if (work[u] < work[best] || (work[u] == work[best] && u < best)) {
+            best = u;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        work[order[i]] = 0;
+    }
+    return best;
+}
+
+/* Choose at the right endpoint or before a possible switch. On input, stay is
  * the current copying node (null at the endpoint). Clear it if that node
  * disappears between the two sites, since copying it again requires a switch. */
 static tsk_id_t
-tsls_viterbi_traceback_draw_node(tsls_viterbi_t *self, tsk_tree_position_t *tp,
-    tsk_id_t site, tsk_id_t *stay, uint64_t *rng)
+tsls_viterbi_traceback_choose_node(tsls_viterbi_t *self, tsk_tree_position_t *tp,
+    tsk_id_t site, tsk_id_t *stay, uint64_t *rng, int64_t *work)
 {
+    tsk_id_t medoid = NULL_NODE;
     const bool at_end = *stay == NULL_NODE;
     const bool crossing
         = !at_end && self->state.index->sites_position[site] < tp->interval.left;
@@ -4195,12 +4257,19 @@ tsls_viterbi_traceback_draw_node(tsls_viterbi_t *self, tsk_tree_position_t *tp,
             candidates[count++] = *stay;
         }
     }
+    assert(count > 0);
+    /* Use the predecessor tree before stepping forward again. */
+    if (work != NULL && count > 1) {
+        medoid = tsls_viterbi_medoid(self, candidates, count, work);
+    }
     while (steps-- > 0) {
         tsls_state_traceback_step(&self->state, tp, TSK_DIR_FORWARD, children, NULL, 0);
     }
-    assert(count > 0);
     if (count == 1) {
         return candidates[0];
+    }
+    if (medoid != NULL_NODE) {
+        return medoid;
     }
     return candidates[tsls_random_below(rng, count)];
 }
@@ -4286,7 +4355,7 @@ tsls_viterbi_traceback_right_bound(tsls_viterbi_t *self, tsk_tree_position_t *tp
  * site, and each site's delta is undone after it is processed, so that the
  * state ends as it was before the first site.
  *
- * Seeded traceback reuses forward workspace: subtree_end and preorder_node
+ * Resolving ties reuses forward workspace: subtree_end and preorder_node
  * hold the next and previous siblings, prev_touched records gap sites,
  * touched is the traversal stack, and likelihood_nodes_tmp holds candidates.
  *
@@ -4298,7 +4367,7 @@ tsls_viterbi_traceback_right_bound(tsls_viterbi_t *self, tsk_tree_position_t *tp
  * is restored by undoing the site's own changes, and gives C as the cost it
  * last changed to, at a site s, lowered by any smaller ceiling since: so
  * the flag is C >= ceiling[j] and no ceiling after s and before j is
- * smaller than ceiling[j] (ceiling_pse[j] <= s). Seeded traceback also
+ * smaller than ceiling[j] (ceiling_pse[j] <= s). Explicit tie resolution also
  * considers staying at equality.
  *
  * A breakpoint of the path, where it switches from a node v to a node u,
@@ -4334,6 +4403,7 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     bool recombine, tie;
     tsk_id_t stay = NULL_NODE;
     uint64_t rng = self->options.seed;
+    int64_t *work = NULL;
     tsls_node_t *restrict tree = self->state.tree;
     const tsls_likelihood_t *restrict L = self->state.likelihood;
     const tsls_traceback_delta_t *delta;
@@ -4366,6 +4436,13 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
 
     tsk_tree_position_init(&tp, self->state.index->tree_sequence, 0);
 
+    if (self->options.use_medoid) {
+        work = calloc(self->state.num_nodes + 1, sizeof(*work));
+        if (work == NULL) {
+            ret = TSLS_ERR_NO_MEMORY;
+            goto out;
+        }
+    }
     /* Prepare for the traceback and get the memory ready for recording
      * the output edges. */
     path_right[path_length] = end_pos;
@@ -4373,8 +4450,8 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     assert(max_likelihood_node != NULL_NODE);
     path_parent[path_length] = max_likelihood_node;
 
-    if (self->options.sample_ties && conserving) {
-        /* No site has a gap recorded (see tsls_viterbi_traceback_draw_node) */
+    if (tsls_viterbi_resolve_ties(self) && conserving) {
+        /* No site has a gap recorded (see tsls_viterbi_traceback_choose_node) */
         memset(
             self->prev_touched, 0, self->state.num_nodes * sizeof(*self->prev_touched));
     }
@@ -4383,12 +4460,12 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     if (ret != 0) {
         goto out;
     }
-    if (self->options.sample_ties) {
+    if (tsls_viterbi_resolve_ties(self)) {
         for (j = 0; j < self->state.num_likelihood_nodes; j++) {
             self->list_position[self->state.likelihood_nodes[j]] = j;
         }
         path_parent[0]
-            = tsls_viterbi_traceback_draw_node(self, &tp, end - 1, &stay, &rng);
+            = tsls_viterbi_traceback_choose_node(self, &tp, end - 1, &stay, &rng, work);
     }
     for (site = end - 1; site >= start; site--) {
         while (sites_position[site] < tp.interval.left) {
@@ -4424,9 +4501,10 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
         v = NULL_NODE;
         forced = false;
         if (recombine) {
-            if (self->options.sample_ties) {
+            if (tsls_viterbi_resolve_ties(self)) {
                 stay = path_parent[path_length];
-                v = tsls_viterbi_traceback_draw_node(self, &tp, site - 1, &stay, &rng);
+                v = tsls_viterbi_traceback_choose_node(
+                    self, &tp, site - 1, &stay, &rng, work);
                 recombine = v != stay;
                 forced = conserving && self->prev_touched[v] == site;
             } else {
@@ -4507,6 +4585,7 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     path_length++;
     *path_length_out = path_length;
 out:
+    free(work);
     tsk_tree_position_free(&tp);
     return ret;
 }
@@ -4568,6 +4647,10 @@ tsls_viterbi_run(tsls_viterbi_t *self, const tsls_allele_t *haplotype,
     bool valid_window = false;
 
     if (options != NULL) {
+        if (options->sample_ties && options->use_medoid) {
+            ret = TSLS_ERR_BAD_PARAM_VALUE;
+            goto out;
+        }
         if (!(options->prune_threshold >= 0 && options->prune_threshold <= 1)) {
             ret = TSLS_ERR_BAD_PRUNING;
             goto out;
