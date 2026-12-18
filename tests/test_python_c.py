@@ -1713,6 +1713,25 @@ class TestModule:
 
 
 class TestDiploid:
+    def test_merge_table(self):
+        d = _tsls.Diploid(_tsls.Index(tables_dict(disjoint_trees_ts())))
+        args = ([1, 1], np.ones(2), np.zeros(2))
+        terminal, merges, norm = d._phase_weights(*args, 1)
+        np.testing.assert_array_equal(terminal, [1])
+        np.testing.assert_allclose(merges, [[0.5]])
+        np.testing.assert_allclose(norm, d.run(*args, 1)[2])
+        assert d._phase_weights(*args, 2)[1].shape == (0, 2)
+        with pytest.raises(ValueError):
+            d._phase_weights(*args, 3)
+        with pytest.raises(ValueError):
+            d._phase_weights([1], RATE, RATE)
+        with pytest.raises(TypeError):
+            d._phase_weights()
+        with pytest.raises(SystemError):
+            _tsls.Diploid.__new__(_tsls.Diploid)._phase_weights()
+        with pytest.raises(_tsls.MatchImpossible):
+            d._phase_weights([0, 1], [0, 0], [0, 0])
+
     def test_run(self):
         algorithm = _tsls.Diploid(_tsls.Index(tables_dict(disjoint_trees_ts())))
         rates = np.ones(2)

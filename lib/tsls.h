@@ -632,6 +632,13 @@ int tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     const double *recombination_probability, const double *mismatch_probability,
     int rank, double *normalisation_factor, double *probabilities, double *same_phase);
 
+/* For H heterozygotes and rank 2^b, write min(rank,2^max(H-1,0))
+ * terminal weights and max(H-1-b,0) rows of rank conditional probabilities
+ * of the older link being unchanged. No backward sweep is needed. */
+int tsls_diploid_phase_weights(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+    const double *recombination_probability, const double *mismatch_probability,
+    int rank, double *normalisation_factor, double *terminal, double *merges);
+
 #define tsls_safe_free(pointer)                                                         \
     do {                                                                                \
         if (pointer != NULL) {                                                          \

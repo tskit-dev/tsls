@@ -485,3 +485,76 @@ genotypes and phase probabilities. There is no general error bound for
 these outputs. Comparing results at successive powers of two can reveal
 sensitivity to the cap. Agreement alone cannot establish accuracy when
 both settings discard older phase information.
+
+## Diploid path draws
+
+For an unphased biallelic query, give counts 0, 1, 2 or missing at each
+site. This example assumes a biallelic index and a count vector `g`.
+
+```python
+import numpy as np
+import tsls
+
+sampler = tsls.DiploidPathSampler(index, model="conserving")
+mu = np.where(g == tsls.MISSING_DATA, 0.0, 0.01)
+draw = sampler.run(g, recombination, mu, seed=123)
+first, second = draw.paths
+inherited = first.matched_haplotype + second.matched_haplotype
+counts = np.where(g == tsls.MISSING_DATA, inherited, g)
+```
+
+The example gives missing observations unit emission. As elsewhere, a
+nonzero mismatch rate at a missing site contributes the match factor.
+Each row of `draw.haplotypes` contains phased observations with missing
+values preserved. A copied allele may disagree with an observation.
+A random global swap gives labelled draws. Use relative orientation
+to compare phases across draws.
+
+For compatible labelled observations $h,k$, write $L(h)$ for the sum of
+haploid path weights. The exact phase distribution assigns probability
+$L(h)L(k)/Z$ to this pair, where $Z$ sums the products over all
+labellings. Conditional on the phase, draw the paths independently,
+including when the observations coincide. The exact result's
+`log_likelihood` is $\log Z$. For $H$ observed heterozygotes, the number
+of histories after fixing the first label is $2^{\max(0,H-1)}$.
+Through four heterozygotes we sample from the unmerged forward mixture.
+From five through twelve we enumerate histories with haploid log scores
+to avoid quadratic growth of the affine maps. Larger exact requests
+raise a ValueError. Use `run_many` to reuse the phase calculation across draws.
+
+### Experimental importance proposals
+
+```python
+proposal = sampler.propose(g, recombination, mu, rank=4, seed=123)
+```
+
+The default proposal uses the terminal mixture and the branch weights
+recorded before each merge. With rank $2^b$ the newest $b$ relative
+orientations index the terminal component. At each merge two adjacent
+histories differ in their oldest retained link. Store the fraction of
+their combined mass coming from the first history, using one half for
+a pair of zero mass. Work backwards from the sampled component, drawing
+the discarded bit and reconstructing its predecessor index. This costs
+one double per component per merge. Each complete phase determines
+exactly one terminal component and sequence of discarded bits.
+
+To give all phases support, mix the terminal distribution with 1% uniform
+mass and each binary decision with 1% fair-coin mass. The alternative
+`method="links"` makes independent link decisions from the smoothed
+adjacent probabilities with the same fair-coin mixture. Include the
+global labelling probability of one half when $H>0$. The sum of log
+choice probabilities is `log_phase_probability`, or $\log q(h,k)$.
+
+Both proposals sample exact paths given the proposed phase. Their
+conditional path probabilities cancel, giving the log importance weight
+
+$$
+\log L(h) + \log L(k) - \log q(h,k).
+$$
+
+An impossible proposed phase has `paths=None` and weight zero. Retain
+that zero in the denominator when averaging weights to estimate $Z$.
+Use normalised weights to estimate posterior expectations. Check the
+effective sample size and variation across seeds, since rare large
+weights can dominate on long sequences. A single log importance weight
+is not the genotype log likelihood.

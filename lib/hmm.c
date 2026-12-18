@@ -5726,7 +5726,8 @@ arg_load(arg_tree_t *t, tsk_id_t j, bool back, const double *rows, double initia
 
 static int
 arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const double *rho,
-    const double *mu, size_t w, size_t columns, double *nf, double *prob, double *phase)
+    const double *mu, size_t w, size_t columns, double *nf, double *prob, double *phase,
+    double *terminal, double *merges)
 {
     arg_tree_t tree = { 0 };
     arg_tree_t *t = &tree;
@@ -5735,7 +5736,7 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     tsk_id_t m = (tsk_id_t) idx->num_sites, j, start, end;
     int ret = TSLS_ERR_NO_MEMORY;
     const size_t d = w + 1, rank = w == 1 ? 1 : w / 2,
-                 num_cuts = TSK_MIN(idx->num_sites, ARG_BLOCK);
+                 num_cuts = terminal == NULL ? TSK_MIN(idx->num_sites, ARG_BLOCK) : 0;
     size_t max_alleles = 0, max_log = 0;
     double *suffix = NULL, *weights = NULL;
     tsls_diploid_mixture_t left = { .rank = 1 }, right = left;
@@ -5762,8 +5763,8 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     t->stride = w * (w + 3);
     t->root = (tsk_id_t) idx->num_nodes;
     tsk_tree_position_init(&t->tp, idx->tree_sequence, 0);
-    cp = calloc(idx->num_sites, sizeof(*cp));
-    cuts = calloc(num_cuts, sizeof(*cuts));
+    cp = calloc(terminal == NULL ? idx->num_sites : 1, sizeof(*cp));
+    cuts = calloc(num_cuts + 1, sizeof(*cuts));
     weights = calloc(num_cuts + 2, rank * sizeof(double));
     t->tmp = calloc(d * d, sizeof(double));
     t->shift = calloc(w, sizeof(double));
@@ -5815,7 +5816,8 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
     for (j = 0; j < m; j++) {
         /* Leave headroom for a large final edge batch. A site with
          * many intervening trees can cost more than hundreds of others. */
-        if (j - cp[blocks - 1].start == ARG_BLOCK || t->used >= 64 * 1024 * 1024) {
+        if (terminal == NULL
+            && (j - cp[blocks - 1].start == ARG_BLOCK || t->used >= 64 * 1024 * 1024)) {
             size_t count = idx->num_tree_nodes[j - 1];
             arg_checkpoint_t *p = &cp[blocks++];
             p->start = j;
@@ -5833,9 +5835,26 @@ arg_smooth(const tsls_index_t *idx, int model, const tsls_allele_t *g, const dou
             p->mix.anchored = left.anchored;
             memcpy(p->mix.weight, left.weight, left.rank * sizeof(double));
         }
+        bool merged
+            = terminal != NULL && g[j] == 1 && left.anchored && left.rank == rank;
         if (!arg_forward(t, j, g[j], rho[j], mu[j], &left, nf + j, NULL)) {
             goto out;
         }
+        if (merged) {
+            /* The oldest orientation is the low bit. Its two possible
+             * values are adjacent before the pair of branches is merged.
+             * Zero-mass groups can only be visited by a proposal. */
+            for (i = 0; i < rank; i++) {
+                double a = t->branches[2 * i].weight;
+                double b = t->branches[2 * i + 1].weight;
+                *merges++ = a + b > 0 ? a / (a + b) : 0.5;
+            }
+        }
+    }
+    if (terminal != NULL) {
+        memcpy(terminal, left.weight, left.rank * sizeof(*terminal));
+        ret = 0;
+        goto out;
     }
     /* The suffix is held at the end of the block. Restore its prefix,
      * replay forward while logging edits, then undo one site at a time. */
@@ -5980,7 +5999,8 @@ tsls_allele_probabilities_run(tsls_allele_probabilities_t *self,
         memset(probabilities, 0, index->num_sites * num_alleles * sizeof(double));
     }
     return arg_smooth(index, self->model, haplotype, recombination_probability,
-        mismatch_probability, 1, num_alleles, normalisation_factor, probabilities, NULL);
+        mismatch_probability, 1, num_alleles, normalisation_factor, probabilities, NULL,
+        NULL, NULL);
 }
 
 int
@@ -6007,10 +6027,11 @@ tsls_diploid_free(tsls_diploid_t *self)
     return 0;
 }
 
-int
-tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+static int
+diploid_calculate(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     const double *recombination_probability, const double *mismatch_probability,
-    int rank, double *normalisation_factor, double *probabilities, double *same_phase)
+    int rank, double *normalisation_factor, double *probabilities, double *same_phase,
+    double *terminal, double *merges)
 {
     const tsls_index_t *index = self->index;
     const tsk_id_t m = (tsk_id_t) index->num_sites;
@@ -6040,5 +6061,25 @@ tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
     self->width = 2 * capacity;
     return arg_smooth(index, self->model, genotypes, recombination_probability,
         mismatch_probability, self->width, 3, normalisation_factor, probabilities,
-        same_phase);
+        same_phase, terminal, merges);
+}
+
+int
+tsls_diploid_run(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+    const double *recombination_probability, const double *mismatch_probability,
+    int rank, double *normalisation_factor, double *probabilities, double *same_phase)
+{
+    return diploid_calculate(self, genotypes, recombination_probability,
+        mismatch_probability, rank, normalisation_factor, probabilities, same_phase,
+        NULL, NULL);
+}
+
+int
+tsls_diploid_phase_weights(tsls_diploid_t *self, const tsls_allele_t *genotypes,
+    const double *recombination_probability, const double *mismatch_probability,
+    int rank, double *normalisation_factor, double *terminal, double *merges)
+{
+    terminal[0] = 1;
+    return diploid_calculate(self, genotypes, recombination_probability,
+        mismatch_probability, rank, normalisation_factor, NULL, NULL, terminal, merges);
 }

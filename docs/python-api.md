@@ -95,6 +95,13 @@ for how the solver trades extra forward steps for lower memory use.
 .. autoclass:: tsls.Diploid(index, *, model="all_nodes")
     :members: run
 
+.. autoclass:: tsls.DiploidPathSampler
+    :members: run, run_many, propose
+
+.. autoclass:: tsls.DiploidPathResult
+
+.. autoclass:: tsls.DiploidPathProposal
+
 .. autoclass:: tsls.DiploidResult
     :members: dosage, log_likelihood
 ```

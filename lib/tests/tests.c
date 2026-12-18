@@ -3937,6 +3937,18 @@ check_diploid(tsls_diploid_t *d, const reference_t *ref, const params_t *params,
     CU_ASSERT_FATAL(rank <= DIPLOID_TEST_RANK);
     ret = tsls_diploid_run(d, g, rho, mu, rank, norm, gp, same);
     CU_ASSERT_EQUAL_FATAL(ret, 0);
+    double nf[DIPLOID_M], terminal[DIPLOID_TEST_RANK],
+        merges[DIPLOID_TEST_RANK * DIPLOID_M];
+    ret = tsls_diploid_phase_weights(d, g, rho, mu, rank, nf, terminal, merges);
+    CU_ASSERT_EQUAL_FATAL(ret, 0);
+    double weight = 0;
+    for (size_t i = 0; i < d->width / 2; i++) {
+        weight += terminal[i];
+    }
+    CU_ASSERT_DOUBLE_EQUAL(weight, 1, 1e-10);
+    for (j = 0; j < m; j++) {
+        CU_ASSERT_DOUBLE_EQUAL(nf[j], norm[j], 1e-10);
+    }
     for (u = 0; u < N; u++) {
         for (v = 0; v < N; v++) {
             if (ref->present[u] && ref->present[v]) {

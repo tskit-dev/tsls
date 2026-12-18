@@ -11,6 +11,8 @@
   preserves zero emissions, so incompatible observations can now raise
   `MatchImpossible` where a numerical floor previously gave positive weight.
   Rounding can affect phase calls at ties.
+- Add DiploidPathSampler for exact pairs of labelled copying paths through
+  twelve heterozygotes and experimental importance proposals on longer queries.
 - Reduce diploid checkpoint memory for all models and accelerate missing
   stretches under the conserving model. Floating-point rounding can change
   hard phase calls at ties.
