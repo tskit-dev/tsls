@@ -10,6 +10,7 @@ import logging
 import operator
 import queue
 import threading
+import warnings
 
 import numpy as np
 import tskit
@@ -255,12 +256,22 @@ class CompressedMatrix:
         a forward matrix this is the log likelihood of the haplotype, and
         for a Viterbi matrix that of the most likely path, including the
         weight that the path starts with. See :ref:`sec_likelihood_model`
-        for their interpretation.
+        for their interpretation. If a Viterbi normalisation factor
+        underflows to zero, this property warns and returns negative infinity.
         """
         # A site of the run has values, and a site outside the window of a
         # Viterbi run has none, and a factor of zero
         in_run = self.offsets[1:] > self.offsets[:-1]
-        return float(np.sum(np.log(self.normalisation_factor[in_run])))
+        factors = self.normalisation_factor[in_run]
+        if self.flags is not None and np.any(factors == 0):
+            warnings.warn(
+                "A Viterbi normalisation factor underflowed to zero. "
+                "The path is valid, but its reported log likelihood is -inf.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return -np.inf
+        return float(np.sum(np.log(factors)))
 
     def get_site(self, site):
         """
@@ -469,7 +480,8 @@ class Viterbi(_tsls.Viterbi):
 
     The values of the nodes at a site are scaled by the largest. A value
     that would be less than the smallest positive normal float64 is set to
-    it, so that no value underflows to zero.
+    it, except in runs with a boundary parent, which keep zero weights
+    at zero so that impossible paths cannot reach a boundary.
 
     A run can be made faster with a ``prune_threshold``: at each site,
     the nodes whose values are below it are no longer followed. A path
@@ -545,6 +557,8 @@ class Viterbi(_tsls.Viterbi):
         prune_threshold=None,
         sparse_min_sites=None,
         seed=None,
+        left_parent=None,
+        right_parent=None,
     ):
         """
         Run the Viterbi algorithm on a haplotype over the sites
@@ -560,10 +574,19 @@ class Viterbi(_tsls.Viterbi):
         :param int start: The first site to match.
         :param int end: One past the last site to match. The default is the
             number of sites.
+        :param int left_parent: If given, condition on copying this node at
+            site ``start - 1``. Requires ``start > 0``.
+        :param int right_parent: If given, condition on copying this node at
+            site ``end``. Requires ``end < num_sites``. Each parent must be
+            present at its neighbouring site. The transitions into ``start``
+            and ``end`` use the supplied recombination probabilities. Neither
+            neighbouring site is matched or included in the path.
         :param float prune_threshold: Stop following the nodes whose values
             are below this, as a fraction of the value of the best node at
             the site. See :class:`tsls.Viterbi`. The default is 0, which
-            follows every node.
+            follows every node. Pruning can remove the last path connecting
+            the boundary parents. If matching fails, retry with zero pruning
+            to check whether the model allows a path.
         :param int sparse_min_sites: Tune when to use sparse processing. A site
             where few nodes change can be processed sparsely, without
             visiting the others, once the nodes of its tree have been
@@ -585,7 +608,11 @@ class Viterbi(_tsls.Viterbi):
         """
         if end is None:
             end = self.index.ts.num_sites
-        options = {"seed": seed}
+        options = {
+            "seed": seed,
+            "left_parent": left_parent,
+            "right_parent": right_parent,
+        }
         if prune_threshold is not None:
             options["prune_threshold"] = prune_threshold
         if sparse_min_sites is not None:
@@ -610,11 +637,18 @@ class Viterbi(_tsls.Viterbi):
         *,
         prune_threshold=None,
         seed=None,
+        left_parent=None,
+        right_parent=None,
     ):
         """
         Run the Viterbi algorithm as :meth:`run` does, and also return
         the values stored in the traceback. Every site is processed in
         full, so this is slower than :meth:`run`.
+
+        With boundary parents the log likelihood includes the corresponding
+        transitions. The left transition replaces the usual starting weight.
+        The right transition contributes to the last normalisation factor,
+        leaving the matrix values as prefix scores.
 
         :param h: The haplotype.
         :param recombination: The recombination probability at each site.
@@ -623,6 +657,8 @@ class Viterbi(_tsls.Viterbi):
         :param int end: One past the last site to match. The default is the
             number of sites.
         :param float prune_threshold: As for :meth:`run`.
+        :param int left_parent: As for :meth:`run`.
+        :param int right_parent: As for :meth:`run`.
         :param int seed: As for :meth:`run`.
         :return: A named tuple ``(path, matrix)``: the :class:`tsls.Path`
             that :meth:`run` returns, and the :class:`tsls.CompressedMatrix`
@@ -631,7 +667,11 @@ class Viterbi(_tsls.Viterbi):
         """
         if end is None:
             end = self.index.ts.num_sites
-        options = {"seed": seed}
+        options = {
+            "seed": seed,
+            "left_parent": left_parent,
+            "right_parent": right_parent,
+        }
         if prune_threshold is not None:
             options["prune_threshold"] = prune_threshold
         result = super().run_matrix(
@@ -1027,6 +1067,8 @@ def viterbi(
     model="all_nodes",
     prune_threshold=None,
     seed=None,
+    left_parent=None,
+    right_parent=None,
 ):
     """
     Run the Viterbi algorithm on a haplotype against a tree sequence, over
@@ -1051,6 +1093,8 @@ def viterbi(
         number of sites.
     :param str model: The likelihood model, as for :class:`tsls.Viterbi`.
     :param float prune_threshold: As for :meth:`tsls.Viterbi.run`.
+    :param int left_parent: As for :meth:`tsls.Viterbi.run`.
+    :param int right_parent: As for :meth:`tsls.Viterbi.run`.
     :param int seed: As for :meth:`tsls.Viterbi.run`.
     :return: The :class:`tsls.Path`, with its ``left_min``, ``left_max``
         and ``stats``.
@@ -1064,6 +1108,8 @@ def viterbi(
         end,
         prune_threshold=prune_threshold,
         seed=seed,
+        left_parent=left_parent,
+        right_parent=right_parent,
     )
 
 
@@ -1078,6 +1124,8 @@ def viterbi_matrix(
     model="all_nodes",
     prune_threshold=None,
     seed=None,
+    left_parent=None,
+    right_parent=None,
 ):
     """
     Run the Viterbi algorithm as :func:`tsls.viterbi` does, and also return
@@ -1102,6 +1150,8 @@ def viterbi_matrix(
         end,
         prune_threshold=prune_threshold,
         seed=seed,
+        left_parent=left_parent,
+        right_parent=right_parent,
     )
 
 

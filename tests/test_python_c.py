@@ -1177,6 +1177,30 @@ class TestViterbi:
             run(h, RATE, RATE, 0, 2**31)
 
     @pytest.mark.parametrize("method", VITERBI_METHODS)
+    @pytest.mark.parametrize("side", ["left_parent", "right_parent"])
+    def test_boundary_parent(self, method, side):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for node in [-1, NUM_NODES, 2**32]:
+            with pytest.raises(ValueError, match="boundary parent"):
+                run(h, RATE, RATE, 1, 2, **{side: node})
+        with pytest.raises(TypeError):
+            run(h, RATE, RATE, 1, 2, **{side: 0.5})
+        with pytest.raises(ValueError, match="neighbouring site"):
+            run(h, RATE, RATE, 0, NUM_SITES, **{side: 0})
+        result = run(h, RATE, RATE, 1, 2, **{side: 0})
+        assert list(result[3][: result[0]]) == [0]
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
+    def test_right_boundary_rate(self, method):
+        run = make_method(example_index(), method)
+        h = haplotype(NODE_HAPLOTYPES[0])
+        for rate in [-0.1, 1.1, np.nan]:
+            with pytest.raises(ValueError, match="Bad parameter value"):
+                run(h, [0, 0, rate], RATE, 1, 2, right_parent=0)
+        run(h, RATE, [0, 0, np.nan], 1, 2, right_parent=0)
+
+    @pytest.mark.parametrize("method", VITERBI_METHODS)
     def test_bad_prune_threshold(self, method):
         run = make_method(example_index(), method)
         h = haplotype(NODE_HAPLOTYPES[0])

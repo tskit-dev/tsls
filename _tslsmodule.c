@@ -38,7 +38,7 @@ handle_library_error(int err)
         PyErr_Format(TslsMatchImpossible, "%s", tsls_strerror(err));
     } else if (err == TSLS_ERR_BAD_HAPLOTYPE_ALLELE || err == TSLS_ERR_UNKNOWN_ALLELE
                || err == TSLS_ERR_TOO_MANY_ALLELES || err == TSLS_ERR_DUPLICATE_ALLELE
-               || err == TSLS_ERR_BAD_SITE_RANGE
+               || err == TSLS_ERR_BAD_SITE_RANGE || err == TSLS_ERR_BAD_BOUNDARY_PARENT
                || err == TSLS_ERR_BAD_NORMALISATION_FACTOR || err == TSLS_ERR_BAD_PRUNING
                || err == TSLS_ERR_BAD_PARAM_VALUE) {
         /* Errors in the inputs */
@@ -674,6 +674,26 @@ compressed_matrix_alloc(tsls_compressed_matrix_t *cm, const tsls_index_t *index)
  *===================================================================
  */
 
+static int
+parse_boundary_parent(PyObject *obj, bool *specified, tsk_id_t *parent)
+{
+    long long value;
+
+    if (obj != Py_None) {
+        value = PyLong_AsLongLong(obj);
+        if (PyErr_Occurred()) {
+            return -1;
+        }
+        if (value < 0 || value > INT32_MAX) {
+            handle_library_error(TSLS_ERR_BAD_BOUNDARY_PARENT);
+            return -1;
+        }
+        *specified = true;
+        *parent = (tsk_id_t) value;
+    }
+    return 0;
+}
+
 /* Returns (path_length, left, right, parent, matched_haplotype, left_min,
  * left_max, statistics), and then the compressed matrix if with_matrix. The
  * statistics of the run are (mean_traceback_size, mean_num_values,
@@ -685,11 +705,14 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
     PyObject *ret = NULL;
     PyObject *matrix = NULL;
     PyObject *statistics = NULL;
-    static char *kwlist[] = { "haplotype", "recombination", "mismatch", "start", "end",
-        "prune_threshold", "sparse_min_sites", "seed", NULL };
+    static char *kwlist[]
+        = { "haplotype", "recombination", "mismatch", "start", "end", "prune_threshold",
+              "sparse_min_sites", "seed", "left_parent", "right_parent", NULL };
     static char *matrix_kwlist[] = { "haplotype", "recombination", "mismatch", "start",
-        "end", "prune_threshold", "seed", NULL };
+        "end", "prune_threshold", "seed", "left_parent", "right_parent", NULL };
     PyObject *seed = Py_None;
+    PyObject *left_parent = Py_None;
+    PyObject *right_parent = Py_None;
     PyObject *haplotype = NULL;
     PyObject *recombination = NULL;
     PyObject *mismatch = NULL;
@@ -697,7 +720,7 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
     path_arrays_t path = { NULL, NULL, NULL, NULL };
     PyArrayObject *left_min = NULL;
     PyArrayObject *left_max = NULL;
-    tsls_viterbi_options_t options = { 0, false, 0 };
+    tsls_viterbi_options_t options = { 0 };
     tsls_compressed_matrix_t cm;
     bool cm_allocated = false;
     const tsls_index_t *index;
@@ -710,15 +733,15 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
         goto out;
     }
     if (with_matrix) {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d$O", matrix_kwlist,
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|d$OOO", matrix_kwlist,
                 &haplotype, &recombination, &mismatch, &start, &end,
-                &options.prune_threshold, &seed)) {
+                &options.prune_threshold, &seed, &left_parent, &right_parent)) {
             goto out;
         }
     } else {
-        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di$O", kwlist, &haplotype,
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOii|di$OOO", kwlist, &haplotype,
                 &recombination, &mismatch, &start, &end, &options.prune_threshold,
-                &sparse_min_sites, &seed)) {
+                &sparse_min_sites, &seed, &left_parent, &right_parent)) {
             goto out;
         }
         /* Set for every run, so that it never carries over from the last */
@@ -727,6 +750,14 @@ Viterbi_run_path(Viterbi *self, PyObject *args, PyObject *kwds, bool with_matrix
             handle_library_error(err);
             goto out;
         }
+    }
+    if (parse_boundary_parent(
+            left_parent, &options.has_left_parent, &options.left_parent)
+            != 0
+        || parse_boundary_parent(
+               right_parent, &options.has_right_parent, &options.right_parent)
+               != 0) {
+        goto out;
     }
     if (seed != Py_None) {
         if (parse_seed(seed, &options.seed) != 0) {

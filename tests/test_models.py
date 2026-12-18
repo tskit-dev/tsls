@@ -926,6 +926,132 @@ class TestTiedBreakpoints:
         assert (match.left_min[0], match.left_max[0]) == (expected, expected)
 
 
+class TestViterbiBoundaries:
+    @pytest.mark.parametrize("model", MODELS)
+    @pytest.mark.parametrize(
+        ("make_ts", "start", "end", "u", "v"),
+        [
+            (nodes_enter_ts, 1, 3, 0, 3),
+            (nodes_leave_ts, 1, 3, 3, 0),
+            # Node 3 disappears and returns between sites 1 and 2.
+            (gap_ts, 2, 4, 3, None),
+            (gap_ts, 0, 2, None, 3),
+        ],
+    )
+    def test_against_reference(self, model, make_ts, start, end, u, v):
+        # In the dense reference, give each fixed neighbour a unique allele
+        # and require an exact match there. Its emission then has weight one.
+        ts = make_ts()
+        states = reference.node_states(ts, ALLELES)
+        A = states[0]
+        viterbi = make_viterbi(tsls.Index(ts, alleles=ALLELES), model)
+        h = example_queries(ts, states)[0].copy()
+        rho = np.array([0.01, 0.2, 0.03, 0.1])
+        mu = np.full(ts.num_sites, 0.01)
+        query = h.copy()
+        for site, parent in [(start - 1, u), (end, v)]:
+            if parent is not None:
+                A[site] = 0
+                A[site, parent] = 1
+                query[site] = 1
+                mu[site] = 0
+        args, forced = reference_arguments(
+            states, model, query, rho, mu, start - (u is not None), end + (v is not None)
+        )
+        # The reference also includes the prior on the fixed left node.
+        prior = 0
+        if u is not None:
+            prior = np.log(reference.start_weight(args[1], args[4], args[-1]))
+        best = reference.viterbi_log_likelihood(*args, forced=forced)
+        opts = dict(left_parent=u, right_parent=v)
+        path, matrix = viterbi.run_matrix(h, rho, mu, start, end, **opts)
+        assert matrix.log_likelihood == pytest.approx(best - prior)
+        seeded = viterbi.run(h, rho, mu, start, end, **opts, seed=17, sparse_min_sites=1)
+        for match in [path, seeded]:
+            nodes = path_by_site(ts, match.left, match.right, match.parent, start, end)
+            full = [*nodes]
+            if u is not None:
+                full.insert(0, u)
+            if v is not None:
+                full.append(v)
+            score = reference.path_log_likelihood(*args, full, forced=forced)
+            assert score == pytest.approx(best)
+            np.testing.assert_array_equal(
+                match.matched_haplotype[start:end], A[np.arange(start, end), nodes]
+            )
+
+    def test_boundary_switch(self):
+        ts = root_ts(4, [(0, 4, 1)], {})
+        h = [0] * 4
+        opts = dict(start=1, end=3, left_parent=0, right_parent=1)
+        for rate in [0.0, -0.0]:
+            with pytest.raises(tsls.MatchImpossible):
+                tsls.viterbi(ts, h, [0, 0, 0, rate], 0, **opts)
+        for site, parent in [(1, 1), (3, 0)]:
+            rho = np.zeros(4)
+            rho[site] = 0.1
+            path, matrix = tsls.viterbi_matrix(ts, h, rho, 0, **opts)
+            assert list(path.parent) == [parent]
+            assert matrix.log_likelihood == pytest.approx(np.log(0.1 / 2))
+        assert list(path.matched_haplotype) == [-1, 0, 0, -1]
+
+    def test_pruning(self):
+        ts = root_ts(4, [(0, 4, 1)], {})
+        viterbi = make_viterbi(tsls.Index(ts))
+        args = ([0] * 4, [0, 0, 0.1, 0], 0, 1, 3)
+        opts = dict(left_parent=0, right_parent=1)
+        # The only switch has relative weight 0.05 / 0.95.
+        with pytest.raises(tsls.MatchImpossible):
+            viterbi.run(*args, **opts, sparse_min_sites=1, prune_threshold=0.1)
+        path = viterbi.run(*args, **opts, sparse_min_sites=1, prune_threshold=0.01)
+        assert list(path.parent) == [1, 0]
+        with pytest.raises(tsls.MatchImpossible):
+            viterbi.run_matrix(*args, **opts, prune_threshold=0.1)
+        path, _ = viterbi.run_matrix(*args, **opts, prune_threshold=0.01)
+        assert list(path.parent) == [1, 0]
+
+    def test_terminal_underflow(self):
+        # The right parent must be copied through all 17 mismatches.
+        ts = root_ts(18, [(0, 18, 1)], {j: [1] for j in range(17)})
+        path, matrix = tsls.viterbi_matrix(ts, [0] * 18, 0, 1e-20, 0, 17, right_parent=1)
+        assert list(path.parent) == [1]
+        assert matrix.normalisation_factor[16] == 0
+        with pytest.warns(
+            RuntimeWarning, match="normalisation factor underflowed"
+        ) as caught:
+            assert matrix.log_likelihood == -np.inf
+        assert len(caught) == 1
+
+    def test_internal_parent(self):
+        # The children of the left parent cannot inherit its starting weight.
+        ts = root_ts(3, [(0, 3, 1), (0, 3, 2)], {1: [1, 2]})
+        viterbi = make_viterbi(tsls.Index(ts))
+        h = [0, 1, 0]
+        with pytest.raises(tsls.MatchImpossible):
+            viterbi.run(h, 0, 0, 1, 2, left_parent=0)
+        # Constraints do not carry over to the next run.
+        assert viterbi.run(h, 0, 0, 1, 2).parent[0] in [1, 2]
+
+    def test_one_site(self):
+        # Neither neighbour can emit the observation. Switch at both ends.
+        ts = root_ts(3, [(0, 3, 1), (0, 3, 2)], {1: [2]})
+        _, matrix = tsls.viterbi_matrix(
+            ts, [0, 1, 0], 0.1, 0, 1, 2, left_parent=0, right_parent=1
+        )
+        assert matrix.log_likelihood == pytest.approx(2 * np.log(0.1 / 3))
+
+    def test_seeded_ties(self):
+        ts = root_ts(3, [(0, 3, 1)], {})
+        viterbi = make_viterbi(tsls.Index(ts))
+        parents = set()
+        for seed in range(30):
+            path = viterbi.run(
+                [0] * 3, 0.1, 0, 1, 2, left_parent=0, right_parent=1, seed=seed
+            )
+            parents.add(path.parent[0])
+        assert parents == {0, 1}
+
+
 class TestViterbiLikelihood:
     """
     The likelihood of the Viterbi path includes the weight that the path

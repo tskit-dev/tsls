@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Viterbi matching can now condition on the copying nodes immediately
+  outside a given window with the optional `left_parent` and `right_parent`
+  arguments (issue #54).
 - Add `log_likelihood` and `LogLikelihood` to compute haploid log likelihoods
   without storing a forward matrix or applying a numerical floor.
 - Speed up diploid imputation and reduce replay memory by storing only donor

@@ -39,7 +39,7 @@
  * previous site). The forward algorithm starts from a uniform distribution
  * over the n nodes. Values are normalised at each site (by the maximum for
  * Viterbi and the sum for forward). In Viterbi, values below prune_threshold
- * are then set to DBL_MIN. The compressed forward and backward matrices
+ * are then set to DBL_MIN (zero with boundary parents). Forward and backward matrices
  * also floor values at DBL_MIN. Imputation keeps exact zeros.
  *
  * A site is processed in one of two ways. Dense processing visits every
@@ -2749,8 +2749,6 @@ tsls_viterbi_compute_costs(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end)
     for (j = start; j < end; j++) {
         n = tsls_model_num_nodes(self->state.index, self->state.model, j);
         r = self->state.recombination_probability[j];
-        mu = self->state.mismatch_probability[j];
-        num_alleles = (double) self->state.index->num_alleles[j];
         /* Staying has probability s = 1 - r + r / n, a switch r / n and a
          * forced switch 1 / n. Relative to staying, the costs of the two
          * switches are
@@ -2772,7 +2770,7 @@ tsls_viterbi_compute_costs(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end)
             self->switch_cost[j] = 0;
             self->forced_cost[j] = 0;
         } else {
-            odds = n * (1 - r) / r;
+            odds = r == 0 ? INFINITY : n * (1 - r) / r;
             if (r > 0 && odds == INFINITY) {
                 self->switch_cost[j] = log(n * (1 - r)) - log(r);
             } else {
@@ -2780,6 +2778,12 @@ tsls_viterbi_compute_costs(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end)
             }
             self->forced_cost[j] = log1p((n - 1) * (1 - r));
         }
+        if (j == self->end_site) {
+            /* The right boundary contributes only a transition. */
+            break;
+        }
+        mu = self->state.mismatch_probability[j];
+        num_alleles = (double) self->state.index->num_alleles[j];
         match = neg_log1p(-(num_alleles - 1) * mu);
         mismatch = neg_log(mu);
         base = TSK_MIN(match, mismatch);
@@ -3212,8 +3216,9 @@ tsls_viterbi_dead_cost(const tsls_viterbi_t *self, double ceiling)
  * and its recombination_required flag is C >= C* + switch_cost (the
  * ceiling, which in the conserving model can be lower still: see
  * tsls_viterbi_site_ceiling). Nodes whose cost is more than prune_cost above
- * the new best get the cost of the value DBL_MIN, floor_cost above it,
- * which also caps every cost. The changes are recorded for the traceback.
+ * the new best are assigned the floor value, which also bounds every
+ * other value from below. This is DBL_MIN for ordinary runs and zero
+ * (infinite cost) with boundary parents. Changes are recorded for traceback.
  * If skip_dead is true, nodes too costly to matter at the next site don't
  * change (see below), so the values stored are not all exact. */
 static int WARN_UNUSED
@@ -3830,6 +3835,12 @@ tsls_viterbi_process_site_sparse(
         || self->match_cost[site] != 0) {
         goto out;
     }
+    /* A deferred switch would revive pruned matching nodes. Conditioned
+     * runs must keep these unreachable, so prune them in the dense step. */
+    if ((self->options.has_left_parent || self->options.has_right_parent)
+        && isfinite(ceiling) && ceiling > prune_limit) {
+        goto out;
+    }
     if (L[best_node].value == INFINITY) {
         /* The best node has left the tree and entered it again since the
          * last site (see tsls_state_insert_edge), so it is no longer the
@@ -3972,6 +3983,61 @@ tsls_viterbi_update_tree(tsls_viterbi_t *self, const tsk_tree_position_t *tp,
     tsls_state_remove_left_nodes(&self->state, num_left, &self->recorder);
 }
 
+/* Only the left parent has cost zero before the first transition. Give
+ * its children explicit costs so that no descendant inherits its zero. */
+static int WARN_UNUSED
+tsls_viterbi_set_left_parent(tsls_viterbi_t *self)
+{
+    tsls_state_t *state = &self->state;
+    const tsk_id_t u = self->options.left_parent;
+    tsk_id_t c;
+
+    if (u < 0 || (size_t) u >= state->num_nodes || !tsls_state_in_tree(state, u)) {
+        return TSLS_ERR_BAD_BOUNDARY_PARENT;
+    }
+    if (state->likelihood[u].value == NULL_LIKELIHOOD) {
+        tsls_state_add_likelihood(state, u, 0);
+    } else {
+        state->likelihood[u].value = 0;
+    }
+    state->likelihood[u].current = 0;
+    for (c = self->children.first[u]; c != NULL_NODE; c = self->children.next[c]) {
+        tsls_state_add_likelihood(state, c, INFINITY);
+        state->likelihood[c].current = INFINITY;
+    }
+    return 0;
+}
+
+/* The right boundary has a transition but no emission. The tree updates
+ * have already removed the option of staying if the parent left the tree. */
+static int WARN_UNUSED
+tsls_viterbi_finish_window(
+    tsls_viterbi_t *self, tsk_id_t end, tsls_compressed_matrix_t *output)
+{
+    const tsk_id_t v = self->options.right_parent;
+    const tsls_likelihood_t *L;
+    double stay, ceiling, best;
+
+    if (v < 0 || (size_t) v >= self->state.num_nodes
+        || !tsls_state_in_tree(&self->state, v)) {
+        return TSLS_ERR_BAD_BOUNDARY_PARENT;
+    }
+    L = &self->state.likelihood[tsls_state_find_listed(&self->state, v)];
+    stay = tsls_viterbi_deferred_cost(self, L->value, L->site);
+    ceiling = tsls_viterbi_site_ceiling(self, end);
+    best = TSK_MIN(stay, ceiling);
+    if (best == INFINITY) {
+        return TSLS_ERR_ZERO_PATH_WEIGHT;
+    }
+    self->ceiling[end] = ceiling;
+    self->switch_at_end = ceiling <= stay;
+    if (output != NULL) {
+        output->normalisation_factor[end - 1]
+            *= exp(-((best - self->best_cost) + self->stay_cost[end]));
+    }
+    return 0;
+}
+
 /* The forward pass of Viterbi over the sites [start, end). */
 static int WARN_UNUSED
 tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
@@ -3981,6 +4047,9 @@ tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     tsk_tree_position_t tp;
     const double *restrict position = self->state.index->sites_position;
     const double prune = self->options.prune_threshold;
+    const bool left = self->options.has_left_parent;
+    const bool right = self->options.has_right_parent;
+    const tsk_id_t stop = end + (right ? 1 : 0);
     /* Values are exact at every site only if they are output */
     const bool skip_dead = output == NULL;
     /* In the conserving model, we keep the best of the nodes that leave
@@ -4004,22 +4073,29 @@ tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     if (ret != 0) {
         goto out;
     }
-    /* Viterbi costs start at 0 as of the site before the first, and a node
-     * is pruned if its value relative to the best is below prune (see
+
+    /* Before the first site, all eligible nodes start at cost 0 unless a
+     * left parent is specified. In that case only the left parent starts
+     * at 0, and all other nodes start at infinity.
+     * A node is pruned if its value relative to the best is below prune (see
      * tsls_viterbi_process_site_dense) */
     self->last_site = start - 1;
     self->start_site = start;
     self->end_site = end;
-    tsls_viterbi_compute_costs(self, start, end);
+    tsls_viterbi_compute_costs(self, start, stop);
+    if (left) {
+        self->start_cost = self->stay_cost[start];
+    }
     self->best_cost = 0;
     self->dead_cost = INFINITY;
     self->ceiling_stack_size = 0;
     self->recorder.size = 0;
     self->recorder.num_transition = 0;
     self->prune_cost = prune > 0 ? -log(prune) : INFINITY;
-    self->floor_cost = -log(DBL_MIN);
+    /* A finite floor would make an unreachable boundary reachable. */
+    self->floor_cost = left || right ? INFINITY : -log(DBL_MIN);
     tsls_recorder_next_stamp(&self->recorder);
-    root.value = 0;
+    root.value = left ? INFINITY : 0;
     root.ancestor = NULL_NODE;
     root.site = self->last_site;
     root.current = root.value;
@@ -4029,13 +4105,20 @@ tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     /* The numbering is of a tree of the last run */
     tsls_viterbi_clear_numbering(self);
     self->currents_stale = false;
-    ret = tsls_state_init(&self->state, &tp, position[start], &root, NULL, NULL);
+    ret = tsls_state_init(&self->state, &tp, position[left ? start - 1 : start], &root,
+        NULL, left ? &self->children : NULL);
     if (ret != 0) {
         goto out;
     }
+    if (left) {
+        ret = tsls_viterbi_set_left_parent(self);
+        if (ret != 0) {
+            goto out;
+        }
+    }
     new_tree = true;
 
-    for (site = start; site < end; site++) {
+    for (site = start; site < stop; site++) {
         while (!(
             tp.interval.left <= position[site] && position[site] < tp.interval.right)) {
             valid = tsk_tree_position_next(&tp);
@@ -4051,6 +4134,10 @@ tsls_viterbi_run_sites(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
         if (self->state.flags & TSLS_EXTENDED_CHECKS) {
             tsls_state_check(&self->state);
             tsls_viterbi_check_costs(self);
+        }
+        if (site == end) {
+            ret = tsls_viterbi_finish_window(self, end, output);
+            break;
         }
         if (skip_dead && new_tree) {
             /* Scan forward rather than binary search: trees often
@@ -4407,6 +4494,7 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
     tsk_id_t site, j, u, v, max_likelihood_node, bound;
     bool recombine, tie;
     tsk_id_t stay = NULL_NODE;
+    const bool right = self->options.has_right_parent;
     uint64_t rng = self->options.seed;
     tsls_node_t *restrict tree = self->state.tree;
     const tsls_likelihood_t *restrict L = self->state.likelihood;
@@ -4453,7 +4541,7 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
             self->prev_touched, 0, self->state.num_nodes * sizeof(*self->prev_touched));
     }
     ret = tsls_state_init_traceback_tree(
-        &self->state, &tp, sites_position[end - 1], children);
+        &self->state, &tp, sites_position[right ? end : end - 1], children);
     if (ret != 0) {
         goto out;
     }
@@ -4461,6 +4549,21 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
         for (j = 0; j < self->state.num_likelihood_nodes; j++) {
             self->list_position[self->state.likelihood_nodes[j]] = j;
         }
+    }
+    if (right) {
+        /* Undo just the transitions into end. The ordinary traceback loop
+         * steps the tree back to end - 1 before emitting its first allele. */
+        const tsls_traceback_delta_t boundary
+            = { .size = self->recorder.size, .entries = self->recorder.entries };
+        tsls_viterbi_restore_entries(self, &boundary, 0, boundary.size, tree);
+        stay = self->options.right_parent;
+        if (!self->switch_at_end) {
+            path_parent[0] = stay;
+        } else if (self->forced_source[end] != NULL_NODE) {
+            path_parent[0] = self->forced_source[end];
+        }
+    }
+    if (self->options.sample_ties && (!right || self->switch_at_end)) {
         path_parent[0]
             = tsls_viterbi_traceback_draw_node(self, &tp, end - 1, &stay, &rng);
     }
@@ -4568,11 +4671,17 @@ tsls_viterbi_run_traceback(tsls_viterbi_t *self, tsk_id_t start, tsk_id_t end,
         }
     }
     if (self->state.flags & TSLS_EXTENDED_CHECKS) {
-        /* Undoing every site leaves the state before the first: only the
-         * roots of the first tree listed, at cost 0 */
+        /* Undoing every site restores the roots at cost 0, or, with a left
+         * parent, that parent at 0 and all other listed nodes at infinity. */
         for (u = 0; u < virtual_root; u++) {
-            assert(tree[u].traceback_flag == -1
-                   || (L[u].value == 0 && L[u].site == start - 1));
+            if (tree[u].traceback_flag != -1) {
+                assert(L[u].site == start - 1);
+                if (self->options.has_left_parent && u != self->options.left_parent) {
+                    assert(L[u].value == INFINITY);
+                } else {
+                    assert(L[u].value == 0);
+                }
+            }
         }
     }
     path_left[path_length] = start_pos;
@@ -4657,6 +4766,19 @@ tsls_viterbi_run(tsls_viterbi_t *self, const tsls_allele_t *haplotype,
     if (output != NULL && output->num_sites != self->state.index->num_sites) {
         ret = TSLS_ERR_BAD_SITE_RANGE;
         goto out;
+    }
+    if ((self->options.has_left_parent && start == 0)
+        || (self->options.has_right_parent
+            && end == (tsk_id_t) self->state.index->num_sites)) {
+        ret = TSLS_ERR_BAD_BOUNDARY_PARENT;
+        goto out;
+    }
+    if (self->options.has_right_parent) {
+        const double r = recombination_probability[end];
+        if (!(r >= 0 && r <= 1)) {
+            ret = TSLS_ERR_BAD_PARAM_VALUE;
+            goto out;
+        }
     }
     valid_window = true;
     ret = tsls_viterbi_reset_traceback(self);

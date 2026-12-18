@@ -40,6 +40,10 @@ tsls_strerror(int err)
         case TSLS_ERR_TOO_MANY_ALLELES:
             ret = "Too many distinct alleles at a site";
             break;
+        case TSLS_ERR_BAD_BOUNDARY_PARENT:
+            ret = "A boundary parent must be present at the neighbouring site "
+                  "(start - 1 for left_parent, end for right_parent)";
+            break;
         case TSLS_ERR_BAD_SITE_RANGE:
             ret = "Bad site range: must have 0 <= start < end <= num_sites";
             break;

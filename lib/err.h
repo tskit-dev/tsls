@@ -16,6 +16,7 @@
 #define TSLS_ERR_BAD_PARAM_VALUE                            -12
 #define TSLS_ERR_DUPLICATE_ALLELE                           -13
 #define TSLS_ERR_ZERO_PATH_WEIGHT                           -14
+#define TSLS_ERR_BAD_BOUNDARY_PARENT                        -15
 // clang-format on
 
 #ifdef __GNUC__

@@ -242,9 +242,9 @@ typedef struct {
 /* What a Viterbi run can be asked for, apart from the probabilities. */
 typedef struct {
     /* Give the nodes whose normalised values are below this the smallest
-     * value, DBL_MIN. A node with a value below t has odds less than t of
-     * being on an optimal path rather than the best node at the site, so any
-     * path whose odds relative to the best path are at least t is kept (see
+     * value, DBL_MIN (zero with a boundary parent). A node with a value below t has odds
+     * less than t of being on an optimal path rather than the best node at the site, so
+     * any path whose odds relative to the best path are at least t is kept (see
      * docs/likelihood_model.md). 0 turns it off. */
     double prune_threshold;
     /* Draw uniformly, with the seed, among the endpoint or predecessor
@@ -252,6 +252,10 @@ typedef struct {
      * traceback. */
     bool sample_ties;
     uint64_t seed;
+    /* Optional copying nodes at start - 1 and end. Zero-initialised
+     * options leave both boundaries free. */
+    bool has_left_parent, has_right_parent;
+    tsk_id_t left_parent, right_parent;
 } tsls_viterbi_options_t;
 
 /* A sampled copying node and the site of the last recombination on its
@@ -334,6 +338,8 @@ typedef struct {
     double *emission_base;
     double *stay_cost;
     double start_cost;
+    /* Whether a switch into right_parent attains the optimum. */
+    bool switch_at_end;
     /* At each site, record a node with the maximum likelihood. */
     tsk_id_t *max_likelihood_node;
     tsls_traceback_delta_t *traceback;
@@ -357,7 +363,7 @@ typedef struct {
     double dead_cost;
     /* The cost above the best at which a node is pruned (infinite if the
      * prune threshold is 0), and the most that a node can cost above the
-     * best: that of the value DBL_MIN */
+     * best: that of DBL_MIN, or infinity with a boundary parent */
     double prune_cost;
     double floor_cost;
     double *ceiling;
@@ -545,8 +551,10 @@ int tsls_viterbi_set_sparse_min_sites(tsls_viterbi_t *self, int min_sites);
  * [start, end). The path's segments are listed from right to left.
  * path_left_min and path_left_max give, for each segment, the first and
  * last positions that its left end can move to without changing the
- * likelihood of the path. If options is NULL, nothing is pruned and ties
- * are not sampled. If output is not NULL, the normalised values and
+ * likelihood of the path. Optional parents at start - 1 and end contribute
+ * the transitions into start and end, without emitting at either neighbour.
+ * If options is NULL, nothing is pruned and ties are not sampled.
+ * If output is not NULL, the normalised values and
  * recombination_required flags stored in the traceback at each site are
  * also stored in output, with the maximum likelihood (before
  * normalisation) as the normalisation factor. */

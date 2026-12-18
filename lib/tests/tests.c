@@ -31,8 +31,9 @@ viterbi_run(tsls_viterbi_t *viterbi, const params_t *params, tsk_id_t start,
     double *left, double *right, tsk_id_t *parent, double *left_min, double *left_max,
     tsls_compressed_matrix_t *output)
 {
-    tsls_viterbi_options_t options
-        = { params->prune_threshold, params->sample_ties, params->seed };
+    tsls_viterbi_options_t options = { .prune_threshold = params->prune_threshold,
+        .sample_ties = params->sample_ties,
+        .seed = params->seed };
 
     return tsls_viterbi_run(viterbi, h, params->recombination_probability,
         params->mismatch_probability, &options, start, end, match, path_length, left,
@@ -3492,6 +3493,93 @@ test_release_memory(void)
 }
 
 static void
+test_viterbi_boundaries(void)
+{
+    fixture_t fixture;
+    tsls_viterbi_t *viterbi = &fixture.viterbi[VITERBI_DEFAULT];
+    tsls_compressed_matrix_t matrix;
+    viterbi_result_t result;
+    tsls_viterbi_options_t options
+        = { .has_left_parent = true, .has_right_parent = true };
+    const tsls_allele_t h[] = { -1, -1, -1, -1, -1, -1 };
+    double rho[] = { 0, 0, 0, 0, 0, 0 };
+    const double mu[] = { 0, 0, 0, 0, 0, 0 };
+    const struct {
+        tsk_id_t start, left, right;
+        int error;
+    } cases[] = {
+        /* TR_D is a child of TR_A, but staying on A cannot reach D. */
+        { 1, TR_A, TR_D, TSLS_ERR_ZERO_PATH_WEIGHT },
+        { 1, TR_Z, TR_D, TSLS_ERR_BAD_BOUNDARY_PARENT },
+        { 3, TR_R, TR_Z, TSLS_ERR_BAD_BOUNDARY_PARENT },
+        { 0, TR_A, TR_D, TSLS_ERR_BAD_BOUNDARY_PARENT },
+    };
+    int ret;
+    size_t j, site;
+    double weight;
+
+    build_transitions_ts(&fixture.ts);
+    fixture_init(&fixture);
+    fixture_matrix_alloc(&fixture, &matrix);
+    for (j = 0; j < sizeof(cases) / sizeof(*cases); j++) {
+        options.left_parent = cases[j].left;
+        options.right_parent = cases[j].right;
+        ret = tsls_viterbi_run(viterbi, h, rho, mu, &options, cases[j].start, 5,
+            result.match, &result.path_length, result.left, result.right, result.parent,
+            result.left_min, result.left_max, NULL);
+        CU_ASSERT_EQUAL(ret, cases[j].error);
+    }
+
+    /* Enable a switch at just one boundary. The whole window copies
+     * the parent at the other boundary. */
+    options.left_parent = TR_A;
+    options.right_parent = TR_D;
+    for (j = 1; j <= 5; j += 4) {
+        rho[j] = 0.1;
+        ret = tsls_viterbi_run(viterbi, h, rho, mu, &options, 1, 5, result.match,
+            &result.path_length, result.left, result.right, result.parent,
+            result.left_min, result.left_max, &matrix);
+        CU_ASSERT_EQUAL_FATAL(ret, 0);
+        CU_ASSERT_EQUAL(result.path_length, 1);
+        CU_ASSERT_EQUAL(result.parent[0], (j == 1 ? TR_D : TR_A));
+        weight = 1;
+        for (site = 1; site < 5; site++) {
+            weight *= matrix.normalisation_factor[site];
+        }
+        CU_ASSERT(is_close(weight, rho[j] / reference_num_nodes(&fixture.reference, j)));
+        rho[j] = 0;
+    }
+
+    /* The only switch from A to D is below the pruning threshold.
+     * Sparse processing must fall back to dense pruning at site 3. */
+    rho[3] = 0.1;
+    options.prune_threshold = 0.1;
+    ret = tsls_viterbi_run(&fixture.viterbi[VITERBI_SPARSE], h, rho, mu, &options, 1, 5,
+        result.match, &result.path_length, result.left, result.right, result.parent,
+        result.left_min, result.left_max, NULL);
+    CU_ASSERT_EQUAL(ret, TSLS_ERR_ZERO_PATH_WEIGHT);
+    rho[3] = 0;
+    options.prune_threshold = 0;
+
+    /* Both boundaries change trees. Only the conserving model can
+     * switch from a departing node into K2 at zero rate. */
+    options.left_parent = TR_T0;
+    options.right_parent = TR_K2;
+    rho[2] = 0.2;
+    ret = tsls_viterbi_run(viterbi, h, rho, mu, &options, 2, 5, result.match,
+        &result.path_length, result.left, result.right, result.parent, result.left_min,
+        result.left_max, NULL);
+    if (reference_forced(&fixture.reference)) {
+        CU_ASSERT_EQUAL_FATAL(ret, 0);
+        CU_ASSERT(result.parent[0] == TR_K || result.parent[0] == TR_X1);
+    } else {
+        CU_ASSERT_EQUAL(ret, TSLS_ERR_ZERO_PATH_WEIGHT);
+    }
+    tsls_compressed_matrix_free(&matrix);
+    fixture_free(&fixture);
+}
+
+static void
 test_strerror(void)
 {
     int j;
@@ -4305,6 +4393,7 @@ run_with_model(int model)
     test_against_reference();
     test_match_impossible();
     test_tree_transitions();
+    test_viterbi_boundaries();
     test_best_node_returns();
     test_breakpoint_ranges();
     test_missing_data();
@@ -4362,6 +4451,7 @@ main(int argc, char **argv)
         { "test_sparse_many_nodes", test_sparse_many_nodes },
         { "test_matrix_block_too_small", test_matrix_block_too_small },
         { "test_windows", test_windows },
+        { "test_viterbi_boundaries", test_viterbi_boundaries },
         { "test_missing_data", test_missing_data },
         { "test_diploid", test_diploid },
         { "test_diploid_replay", test_diploid_replay },

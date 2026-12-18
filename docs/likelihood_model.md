@@ -118,10 +118,10 @@ common to all starting nodes and does not affect this choice.
 
 The log likelihood of the matrix of {meth}`tsls.Viterbi.run_matrix` is
 the log of the weight of that path. In `conserving` this is the log
-probability of copying that path and observing the haplotype. It is never
-more than the log likelihood of forward, which sums the weights of all
-the paths. For a run over a window of the sites, the first site is the
-first of the window.
+probability of copying that path and observing the haplotype. For the
+same starting weights and evidence, it is never more than the log
+likelihood of forward, which sums the weights of all the paths. For a run
+over a window of the sites, the first site is the first of the window.
 
 Two positions of a breakpoint of the path are as likely as each other when
 the weights of the two paths are equal. The paths differ in one emission
@@ -146,6 +146,22 @@ After the values at a site are normalised, a value below the smallest
 positive normal double is set to it, so that no value underflows to zero.
 These identities describe the recursions before this flooring, which only
 changes values that small.
+
+For a Viterbi window $[a,b)$, either or both neighbouring nodes can be
+fixed. With `left_parent=u` at $a-1$, the initial weight of node $x$ is
+$T_a(u,x)$, with no prior on $u$. With `right_parent=v` at $b$, a path
+ending on $y$ has an extra factor $T_b(y,v)$. The neighbours contribute
+no emissions and lie outside the returned path.
+
+With either parent fixed, Viterbi skips the flooring above so that
+impossible prefixes keep zero weight. If no path connects the neighbours,
+it raises {class}`tsls.MatchImpossible`. Count boundary switches in the
+switch budget when pruning.
+
+The matrix entries still describe prefixes through each site. The right
+transition scales the last normalisation factor, without dividing by the
+probability of the right parent. If this factor underflows to zero, the
+reported log likelihood is $-\infty$ even for a valid path.
 
 ## Viterbi pruning
 
@@ -185,7 +201,8 @@ node $u$ at site $j$ in the matched window. With pruning enabled, traceback
 uses the scores retained by that run.
 
 1. At the last site, draw uniformly from the present nodes with maximum
-   $V_j(u)$. This draw also matters for a path with a single segment.
+   $V_j(u)$. With a fixed right neighbour, use step 2 for this draw too,
+   starting from that neighbour.
 2. Given the chosen node $v$ at site $j$, draw uniformly from the nodes $u$
    present at $j-1$ that maximize $V_{j-1}(u) T_j(u,v)$, using the
    transition weights in the table above.
